@@ -1,0 +1,31 @@
+name: Publish UNFEAL OS 1.0.30
+on:
+  push:
+    branches: [release-staging-v1.0.30]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify and publish the signed Windows update
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/20455223f511c4c06b1d7de5454ea94dfbdaf040" --jq .content | base64 --decode > UNFEAL-OS-online.zip
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/7a79a23959b870208c89dd76f1af7a95aad023b3" --jq .content | base64 --decode > UNFEAL-OS-online.zip.sig
+          sha256sum --check <<'HASHES'
+          0d38174627edc2e01c22cd4dfcf52d7e4a4b0f21403d85f7be6cdc0429dac832  UNFEAL-OS-online.zip
+          607ca664e26031e0fbe2b1ed5f59ab1eee05332c0406f17aec6225c417d4a281  UNFEAL-OS-online.zip.sig
+          HASHES
+          cat > notes.md <<'NOTES'
+          - Erweiterter Systemmonitor mit CPU- und RAM-Verläufen, Laufwerksdaten und NVIDIA-Sensoren.
+          - Animierte Reiterwechsel per Klick oder Mausgeste.
+          - Jarvis-Hintergrundaufträge mit lokalen Ollama-Projektberichten und Windows-Infobereich.
+          NOTES
+          gh release create v1.0.30 UNFEAL-OS-online.zip UNFEAL-OS-online.zip.sig \
+            --repo "$GITHUB_REPOSITORY" --target 224b8c733a33192c4b3ea1a57c431ed7ed53e556 \
+            --title 'UNFEAL OS 1.0.30' --notes-file notes.md --latest
