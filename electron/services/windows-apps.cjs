@@ -14,16 +14,18 @@ async function windowsApps() {
     typeof app.Name === "string" && typeof app.AppID === "string" && /^[\w.!{}+@-]+$/.test(app.AppID));
 }
 
-async function openWindowsApp(id) {
+async function openWindowsApp(id, approve) {
   if (typeof id !== "string" || id.length > 300) throw new Error("Ungültiges Programm.");
   const app = (await windowsApps()).find((candidate) => candidate.AppID === id);
   if (!app) throw new Error("Das Programm ist im Windows-Startmenü nicht verfügbar.");
+  if (!await approve(`app:${app.AppID}`, `${app.Name}\n${app.AppID}`)) return false;
   const explorer = path.join(process.env.SystemRoot || "C:\\Windows", "explorer.exe");
   await new Promise((resolve, reject) => {
     const child = spawn(explorer, [`shell:AppsFolder\\${app.AppID}`], { stdio: "ignore" });
     child.once("spawn", () => { child.unref(); resolve(); });
     child.once("error", reject);
   });
+  return true;
 }
 
 module.exports = { windowsApps, openWindowsApp };

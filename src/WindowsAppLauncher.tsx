@@ -22,7 +22,10 @@ export default function WindowsAppLauncher() {
       onChange={(event) => { setQuery(event.target.value); setStatus(""); }} /></label>}
     {matches.map(({ Name, AppID }, index) => <button type="button" disabled={busy} key={AppID + index} onClick={async () => {
       setBusy(true);
-      try { await window.unfeal.jarvis.openApp(AppID); setStatus(`${Name} wird geöffnet.`); }
+      try {
+        const approved = await window.unfeal.jarvis.openApp(AppID);
+        setStatus(approved ? `${Name} wird geöffnet.` : "Start abgebrochen.");
+      }
       catch { setStatus(`${Name} konnte nicht geöffnet werden.`); }
       finally { setBusy(false); }
     }}>{Name} öffnen</button>)}

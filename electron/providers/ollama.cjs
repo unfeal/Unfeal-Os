@@ -1,7 +1,7 @@
 ﻿const OLLAMA_URL = "http://127.0.0.1:11434";
 
-async function listModels() {
-  const response = await fetch(`${OLLAMA_URL}/api/tags`);
+async function listModels(signal) {
+  const response = await fetch(`${OLLAMA_URL}/api/tags`, { signal });
 
   if (!response.ok) {
     throw new Error("Ollama is not responding.");

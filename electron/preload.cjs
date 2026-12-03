@@ -4,7 +4,9 @@ let activeChatRequestId = null;
 contextBridge.exposeInMainWorld("unfeal", {
   system: {
     metrics: () => ipcRenderer.invoke("system:metrics"),
-    temperature: () => ipcRenderer.invoke("system:temperature")
+    temperature: () => ipcRenderer.invoke("system:temperature"),
+    graphics: () => ipcRenderer.invoke("system:graphics"),
+    storage: () => ipcRenderer.invoke("system:storage")
   },
   account: {
     status: () => ipcRenderer.invoke("account:status"),
@@ -16,7 +18,13 @@ contextBridge.exposeInMainWorld("unfeal", {
     check: () => ipcRenderer.invoke("updates:check"),
     install: (version) => ipcRenderer.invoke("updates:install", version)
   },
-  jarvis: { listApps: () => ipcRenderer.invoke("jarvis:list-apps"), openApp: (id) => ipcRenderer.invoke("jarvis:open-app", id), openTool: (tool) => ipcRenderer.invoke("jarvis:open-tool", tool) },
+  jarvis: {
+    listApps: () => ipcRenderer.invoke("jarvis:list-apps"),
+    openApp: (id) => ipcRenderer.invoke("jarvis:open-app", id),
+    openTool: (tool) => ipcRenderer.invoke("jarvis:open-tool", tool),
+    chooseCliHarness: () => ipcRenderer.invoke("jarvis:choose-cli-harness"),
+    runCliHarness: (args) => ipcRenderer.invoke("jarvis:run-cli-harness", args)
+  },
   app: {
     openExternal: (url) => ipcRenderer.invoke("app:open-external", url)
   },
@@ -28,6 +36,13 @@ contextBridge.exposeInMainWorld("unfeal", {
     list: () => ipcRenderer.invoke("projects:list"),
     create: (project) => ipcRenderer.invoke("projects:create", project),
     delete: (id) => ipcRenderer.invoke("projects:delete", id)
+  },
+  background: {
+    list: () => ipcRenderer.invoke("background:list"),
+    models: () => ipcRenderer.invoke("background:models"),
+    configure: (input) => ipcRenderer.invoke("background:configure", input),
+    setEnabled: (projectId, enabled) => ipcRenderer.invoke("background:set-enabled", projectId, enabled),
+    run: (projectId) => ipcRenderer.invoke("background:run", projectId)
   },
   providers: {
     list: () => ipcRenderer.invoke("providers:list"),
@@ -85,7 +100,8 @@ contextBridge.exposeInMainWorld("unfeal", {
     outbox: { list: (limit) => ipcRenderer.invoke("knowledge:outbox:list", limit) },
     backup: { export: () => ipcRenderer.invoke("knowledge:backup:export"), restore: () => ipcRenderer.invoke("knowledge:backup:restore") },
     vault: {
-      sync: () => ipcRenderer.invoke("knowledge:vault:sync")
+      sync: () => ipcRenderer.invoke("knowledge:vault:sync"),
+      open: () => ipcRenderer.invoke("knowledge:vault:open")
     },
     memories: {
       list: () => ipcRenderer.invoke("knowledge:memories:list"),
@@ -94,6 +110,7 @@ contextBridge.exposeInMainWorld("unfeal", {
       delete: (id) => ipcRenderer.invoke("knowledge:memories:delete", id)
     },
     documents: {
+      daily: (date) => ipcRenderer.invoke("knowledge:documents:daily", date),
       list: () => ipcRenderer.invoke("knowledge:documents:list"),
       create: (item) => ipcRenderer.invoke("knowledge:documents:create", item),
       update: (id, item) => ipcRenderer.invoke("knowledge:documents:update", id, item),

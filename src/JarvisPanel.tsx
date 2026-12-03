@@ -1,4 +1,5 @@
 import WindowsAppLauncher from "./WindowsAppLauncher";
+import JarvisCliAnything from "./JarvisCliAnything";
 import { useEffect, useRef, useState } from "react";
 
 type Recognition = {
@@ -89,11 +90,9 @@ export default function JarvisPanel({ busy, progress, reply, onDictation, rounds
     window.speechSynthesis.speak(utterance);
   }
 
-  const active = listening || speaking || busy;
   return (
-    <section className="jarvis-panel" aria-label="JARVIS Cockpit">
+    <section className="jarvis-panel" aria-label="JARVIS">
       <div className="jarvis-core">
-        <div className={active ? "jarvis-orb active" : "jarvis-orb"} aria-hidden="true"><i /><i /><i /></div>
         <strong>JARVIS</strong>
         <span role="status">{listening ? "Hört zu" : speaking ? "Spricht" : busy ? "Bearbeitet Auftrag" : "Bereit"}</span>
         <div className="jarvis-controls">
@@ -111,12 +110,15 @@ export default function JarvisPanel({ busy, progress, reply, onDictation, rounds
             {[["explorer", "Explorer"], ["editor", "Editor"], ["calculator", "Rechner"], ["choose", "Anderes Programm"], ["computer", "Dieser PC"]].map(([tool, label]) =>
               <button key={tool} type="button" onClick={async () => {
                 setError("");
-                try { await window.unfeal.jarvis.openTool(tool); }
+                try {
+                  if (!await window.unfeal.jarvis.openTool(tool)) setError("Start abgebrochen.");
+                }
                 catch { setError(`${label} konnte nicht geöffnet werden.`); }
               }}>{label} öffnen</button>
             )}
           </div>
         </section>
+        <JarvisCliAnything />
         <section aria-label="Agentenaktivität">
           <h2>Agentenaktivität</h2>
           <label>Agentenrunden <select value={multiAgent ? rounds : ""} disabled={busy} onChange={(event) => onRoundsChange(Number(event.target.value))}>

@@ -54,19 +54,27 @@ function completeTeam(content, count) {
   return { roles, fallbackCount };
 }
 
-async function runAutoTeam({ settings, provider, apiKey, messages, knowledgeContext, signal, onProgress }) {
+async function runAutoTeam({ settings, provider, apiKey, messages, knowledgeContext, factReference, signal, onProgress }) {
   const { count, rounds, ceiling, sort } = settings;
   if (!Number.isInteger(count) || count < 2 || count > 50 ||
       !Number.isInteger(rounds) || rounds < 1 || rounds > 3 ||
       typeof ceiling !== "number" || !Number.isFinite(ceiling) || ceiling < 0 || ceiling > 1000 ||
-      !["output", "input"].includes(sort)) {
+      !["output", "input", "quality"].includes(sort)) {
     throw new Error("Agentenlauf: Ungültige Teamgröße, Rundenzahl oder Preisgrenze.");
   }
   if (!apiKey) throw new Error("Agentenlauf: Hinterlege zuerst einen OpenRouter-Schlüssel in Settings.");
   const free = settings.free === true;
+  const quality = !free && sort === "quality";
+  const costOrder = sort === "input" ? "input" : "output";
   const models = free ? [{ id: "openrouter/free", input: 0, output: 0 }] : (await provider.listPricedModels(apiKey, signal))
     .filter((model) => model.output <= ceiling && model.context >= 16384)
-    .sort((a, b) => a[sort] - b[sort] || a.output - b.output || a.input - b.input || a.id.localeCompare(b.id));
+    .sort((a, b) => {
+      if (quality) {
+        const capability = Number(Boolean(b.reasoning)) - Number(Boolean(a.reasoning)) || b.context - a.context;
+        if (capability) return capability;
+      }
+      return a[costOrder] - b[costOrder] || a.output - b.output || a.input - b.input || a.id.localeCompare(b.id);
+    });
   if (!models.length) throw new Error("Agentenlauf: Kein OpenRouter-Modell erfüllt das Output-Preislimit und die Kontextanforderung.");
   const selected = models[0];
   onProgress(`OpenRouter · ${selected.id} · Katalogpreise pro Mio. Token: ${selected.input} $ Eingabe / ${selected.output} $ Ausgabe`);
@@ -75,7 +83,7 @@ async function runAutoTeam({ settings, provider, apiKey, messages, knowledgeCont
   const planned = await provider.chat(selected.id, [
     { role: "system", content: `Plan exactly ${count} distinct specialist roles to answer the user's request. Use the user's language. Give each role a short name and a concrete, different analytical task. Return only a JSON array of objects with string fields name and instruction. Keep each instruction under 150 characters. These specialists produce text reports only.` },
     { role: "user", content: prompt.slice(0, 8000) }
-  ], apiKey, signal, { ceiling: free ? undefined : ceiling, maxTokens: 4096 }).catch((error) => {
+  ], apiKey, signal, { ceiling: free ? undefined : ceiling, maxTokens: quality ? 6144 : 4096, onFallback: onProgress }).catch((error) => {
     if (signal?.aborted || !/^(OpenRouter hat keinen sichtbaren Antworttext geliefert|OpenRouter hat das Tokenlimit erreicht)/.test(error?.message || "")) throw error;
     return { message: { content: "" } };
   });
@@ -85,12 +93,12 @@ async function runAutoTeam({ settings, provider, apiKey, messages, knowledgeCont
   onProgress(`Team bereit: ${roles.length} Agenten · ${rounds} Runden`);
   const cappedProvider = {
     name: provider.name,
-    chat: (model, context, key, abort) => provider.chat(model, context, key, abort, { ceiling: free ? undefined : ceiling, maxTokens: 1536 })
+    chat: (model, context, key, abort) => provider.chat(model, context, key, abort, { ceiling: free ? undefined : ceiling, maxTokens: quality ? 6144 : 1536, onFallback: onProgress })
   };
   return runMultiAgent({
     providerId: "openrouter", model: selected.id,
     messages: messages.slice(-4).map((message) => ({ ...message, content: message.content.slice(0, 1500) })),
-    knowledgeContext, signal, onProgress,
+    knowledgeContext, factReference, signal, onProgress,
     roles, agentIds: roles.map((role) => role.id), agentRounds: rounds,
     maxCalls: count * rounds + 1, getProvider: () => cappedProvider, getApiKey: async () => apiKey
   });

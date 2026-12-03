@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import App from "./App";
 
-export type AccountStatus = { user: string | null; registered: boolean };
+export type AccountStatus = { user: string | null; registered: boolean; expiresAt: number | null };
 
 export default function AccountGate() {
   const [status, setStatus] = useState<AccountStatus>();
@@ -12,9 +12,28 @@ export default function AccountGate() {
     void window.unfeal.account.status().then(setStatus).catch(() => setError("Das lokale Konto konnte nicht geladen werden."));
   }, []);
 
+  const expiresAt = status?.expiresAt;
+  useEffect(() => {
+    if (!expiresAt) return;
+    const lockIfExpired = () => {
+      if (Date.now() < expiresAt) return;
+      setStatus(current => current?.expiresAt === expiresAt
+        ? { registered: true, user: null, expiresAt: null }
+        : current);
+    };
+    const timer = window.setTimeout(lockIfExpired, Math.max(0, expiresAt - Date.now()));
+    window.addEventListener("focus", lockIfExpired);
+    document.addEventListener("visibilitychange", lockIfExpired);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", lockIfExpired);
+      document.removeEventListener("visibilitychange", lockIfExpired);
+    };
+  }, [expiresAt]);
+
   if (status?.user) return <App onLogout={async () => {
     await window.unfeal.account.logout();
-    setStatus({ registered: true, user: null });
+    setStatus({ registered: true, user: null, expiresAt: null });
   }} />;
 
   const register = status?.registered === false;
@@ -28,8 +47,7 @@ export default function AccountGate() {
         setBusy(true);
         setError("");
         try {
-          const user = await window.unfeal.account.authenticate(register ? "register" : "login", String(data.get("name")), String(data.get("password")));
-          setStatus({ registered: true, user });
+          setStatus(await window.unfeal.account.authenticate(register ? "register" : "login", String(data.get("name")), String(data.get("password"))));
         } catch (failure) {
           setError(failure instanceof Error ? failure.message.replace(/^.*?Error: /, "") : "Der Vorgang ist fehlgeschlagen.");
         } finally { setBusy(false); }

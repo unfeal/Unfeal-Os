@@ -1,11 +1,28 @@
-import SystemMonitor, { type SystemSample } from "./SystemMonitor";
+import SystemMonitor, { type GraphicsSample, type StorageSample, type SystemSample } from "./SystemMonitor";
 import ModelAdvisor, { type Hardware } from "./ModelAdvisor";
 import UpdateNotice, { type UpdateStatus } from "./UpdateNotice";
 import JarvisPanel from "./JarvisPanel";
-import { Fragment, useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import BackgroundJarvis, { type BackgroundJarvisApi } from "./BackgroundJarvis";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import type { PointerEvent, ReactNode } from "react";
+import { indexNoteLinks, readWikiLink } from "./note-links";
 
+const pageLabels: Record<string, string> = { Overview: "Übersicht", "AI Chat": "KI-Chat", Projects: "Projekte", Models: "Modelle", Knowledge: "Wissen", Systemmonitor: "Systemmonitor", Settings: "Einstellungen" };
 const pages = ["Overview", "AI Chat", "Projects", "Models", "Knowledge", "Systemmonitor", "Settings"];
+const pageIconPaths: Record<string, string> = {
+  Overview: "M3 9 10 3l7 6v8H3z M8 17v-5h4v5",
+  "AI Chat": "M4 4h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H8l-4 3v-3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z",
+  Projects: "M3 6a1 1 0 0 1 1-1h4l2 2h6a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z",
+  Models: "M10 2.5 17 6.5v7l-7 4-7-4v-7z M3 6.5l7 4 7-4 M10 10.5v7",
+  Knowledge: "M10 5C8 3 5 3 3 4v11c2-1 5-1 7 1 2-2 5-2 7-1V4c-2-1-5-1-7 1z M10 5v11",
+  Systemmonitor: "M2 10h4l2-5 3 10 2-5h5",
+  Settings: "M3 5h14M3 10h14M3 15h14 M7 3v4 M13 8v4 M8 13v4",
+};
+
+function NavigationIcon({ path }: { path: string }) {
+  return <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none"
+    stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round"><path d={path} /></svg>;
+}
 
 type Project = {
   id: string;
@@ -21,22 +38,22 @@ type OllamaModel = {
 };
 type ChatProvider = "ollama" | "anthropic" | "openai" | "gemini" | "openrouter";
 type AgentRoleId = "researcher" | "developer" | "security" | "critic";
-type AutoTeamSettings = { count: number; rounds: number; ceiling: number; sort: "output" | "input"; free?: boolean };
+type AutoTeamSettings = { count: number; rounds: number; ceiling: number; sort: "output" | "input" | "quality"; free?: boolean };
 const defaultAutoTeam: AutoTeamSettings = { count: 4, rounds: 1, ceiling: 1, sort: "output" };
 
 function savedAutoTeam(model: string): AutoTeamSettings | null {
-  const match = /^auto-team:(\d+):(\d+):([\d.]+):(output|input|free)$/.exec(model);
+  const match = /^auto-team:(\d+):(\d+):([\d.]+):(output|input|free|quality)$/.exec(model);
   if (!match) return null;
   const count = Number(match[1]), rounds = Number(match[2]), ceiling = Number(match[3]);
   if (count < 2 || count > 50 || rounds < 1 || rounds > 3 || !Number.isFinite(ceiling) || ceiling > 1000) return null;
-  return { count, rounds, ceiling, sort: match[4] === "input" ? "input" : "output", free: match[4] === "free" };
+  return { count, rounds, ceiling, sort: match[4] === "input" || match[4] === "quality" ? match[4] : "output", free: match[4] === "free" };
 }
 
 type AgentModelSelections = Partial<Record<AgentRoleId, string>>;
 type AgentProviderSelections = Partial<Record<AgentRoleId, ChatProvider>>;
 type RemoteChatProvider = Exclude<ChatProvider, "ollama">;
 const chatProviderNames: Record<ChatProvider, string> = { ollama: "Ollama", anthropic: "Claude", openai: "OpenAI", gemini: "Gemini", openrouter: "OpenRouter" };
-type RemoteModel = { id: string; name: string };
+type RemoteModel = { id: string; name: string; paid?: boolean };
 type HuggingFaceModel = { id: string; author: string; downloads: number; likes: number; lastModified: string; gated: boolean; tags: string[] };
 type HuggingFaceGGUFFile = { path: string; size: number | null };
 type ChatMessage = { role: "user" | "assistant"; content: string };
@@ -152,13 +169,18 @@ function ChatCodeBlock({ code, language }: { code: string; language: string }) {
   );
 }
 
-function ChatMessageContent({ text }: { text: string }) {
+function ChatMessageContent({ text, onWikiLink }: { text: string; onWikiLink?: (value: string) => ReactNode }) {
+  const inline = (line: string) => onWikiLink
+    ? line.split(/(`[^`]+`|(?<![\\!])\[\[[^\[\]]+\]\])/g).map((part, index) => (
+      <Fragment key={index}>{part.startsWith("[[") && part.endsWith("]]") ? onWikiLink(part.slice(2, -2)) : renderInlineMarkdown(part)}</Fragment>
+    ))
+    : renderInlineMarkdown(line);
   const lines = text.split("\n");
   const blocks: React.ReactNode[] = [];
   let paragraph: string[] = [];
   const flushParagraph = () => {
     if (paragraph.length) {
-      blocks.push(<p key={`p-${blocks.length}`}>{paragraph.map((line, index) => <Fragment key={index}>{index > 0 && <br />}{renderInlineMarkdown(line)}</Fragment>)}</p>);
+      blocks.push(<p key={`p-${blocks.length}`}>{paragraph.map((line, index) => <Fragment key={index}>{index > 0 && <br />}{inline(line)}</Fragment>)}</p>);
       paragraph = [];
     }
   };
@@ -179,7 +201,7 @@ function ChatMessageContent({ text }: { text: string }) {
     if (heading) {
       flushParagraph();
       const level = heading[1].length;
-      const content = renderInlineMarkdown(heading[2]);
+      const content = inline(heading[2]);
       blocks.push(level === 1 ? <h2 key={`h-${blocks.length}`}>{content}</h2> : level === 2 ? <h3 key={`h-${blocks.length}`}>{content}</h3> : <h4 key={`h-${blocks.length}`}>{content}</h4>);
       index++;
       continue;
@@ -195,7 +217,7 @@ function ChatMessageContent({ text }: { text: string }) {
         items.push(item[2]);
         index++;
       }
-      const listItems = items.map((item, itemIndex) => <li key={itemIndex}>{renderInlineMarkdown(item)}</li>);
+      const listItems = items.map((item, itemIndex) => <li key={itemIndex}>{inline(item)}</li>);
       blocks.push(ordered ? <ol key={`list-${blocks.length}`}>{listItems}</ol> : <ul key={`list-${blocks.length}`}>{listItems}</ul>);
       continue;
     }
@@ -217,6 +239,12 @@ type KnowledgeItem = {
   updated_at: string;
 };
 type KnowledgeGraphNode = KnowledgeItem & { graphType: KnowledgeEntityType };
+
+const graphKnowledgeCategories = ["Anforderung", "Entscheidung", "Präferenz"];
+
+function isChatKnowledge(item: KnowledgeItem) {
+  return /^chat-point:[a-f0-9-]{36}$/i.test(item.source ?? "");
+}
 
 type KnowledgeInput = { title: string; content: string; category: string };
 type KnowledgeEntityType = "memory" | "document";
@@ -255,20 +283,23 @@ type KnowledgeOutboxItem = {
 type KnowledgeRestoreSummary = { memories: number; documents: number; relations: number; historyEvents: number; outboxEntries: number; chats: number; chatMessages: number; conflicts: number };
 
 function KnowledgeGraph({ items, relations, onSelect, onSelectRelation }: { items: KnowledgeGraphNode[]; relations: KnowledgeRelation[]; onSelect: (item: KnowledgeGraphNode) => void; onSelectRelation: (relation: KnowledgeRelation) => void }) {
-  const [filter, setFilter] = useState<"all" | KnowledgeEntityType | "connected">("all");
+  const [filter, setFilter] = useState<"important" | "all" | KnowledgeEntityType | "chatKnowledge" | "connected">("important");
   const [query, setQuery] = useState("");
   const [zoom, setZoom] = useState(1);
   const connectedIds = new Set(relations.flatMap((relation) => [relation.source_id, relation.target_id]));
   const matchingItems = items.filter((item) =>
-    (filter === "all" || filter === "connected" || item.graphType === filter) &&
+    (filter === "all" || filter === "connected" || item.graphType === filter ||
+      (filter === "important" && graphKnowledgeCategories.includes(item.category.replace(/^(Memory|Document) · /, ""))) ||
+      (filter === "chatKnowledge" && isChatKnowledge(item))) &&
     (filter !== "connected" || connectedIds.has(item.id)) &&
     `${item.title} ${item.category}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
   );
   const filteredItems = filter === "all"
-    ? [...matchingItems.filter((item) => item.graphType === "memory").slice(0, 40), ...matchingItems.filter((item) => item.graphType === "document").slice(0, 40)]
+    ? (["memory", "document"] as const).flatMap((type) => matchingItems.filter((item) => item.graphType === type).slice(0, 40))
     : matchingItems.slice(0, 80);
   const memoryNodes = filteredItems.filter((item) => item.graphType === "memory");
   const documentNodes = filteredItems.filter((item) => item.graphType === "document");
+  const chatKnowledgeCount = memoryNodes.filter(isChatKnowledge).length;
   const rows = Math.max(memoryNodes.length, documentNodes.length, 1);
   const height = Math.max(440, rows * 104 + 56);
   const moreAvailable = filteredItems.length < matchingItems.length;
@@ -284,13 +315,15 @@ function KnowledgeGraph({ items, relations, onSelect, onSelectRelation }: { item
   return (
     <section className="knowledge-graph-panel">
       <div className="knowledge-graph-toolbar">
-        <div className="knowledge-graph-legend"><span><i className="memory-dot" />Memories {memoryNodes.length}</span><span><i className="document-dot" />Documents {documentNodes.length}</span><span>{visibleRelations.length} Verbindungen</span></div>
+        <div className="knowledge-graph-legend"><span><i className="memory-dot" />Memories {memoryNodes.length - chatKnowledgeCount}</span><span><i className="document-dot" />Notizen {documentNodes.length}</span><span><i className="chat-knowledge-dot" />KI-Wissen {chatKnowledgeCount}</span><span>{visibleRelations.length} Verbindungen</span></div>
         <div className="knowledge-graph-controls">
           <input className="knowledge-graph-search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Knoten suchen …" aria-label="Graph-Knoten suchen" />
           <div className="knowledge-graph-filters" aria-label="Graph filtern">
+            <button className={filter === "important" ? "selected" : ""} onClick={() => setFilter("important")}>Wichtig</button>
             <button className={filter === "all" ? "selected" : ""} onClick={() => setFilter("all")}>Alle</button>
             <button className={filter === "memory" ? "selected" : ""} onClick={() => setFilter("memory")}>Memories</button>
-            <button className={filter === "document" ? "selected" : ""} onClick={() => setFilter("document")}>Documents</button>
+            <button className={filter === "document" ? "selected" : ""} onClick={() => setFilter("document")}>Notizen</button>
+            <button className={filter === "chatKnowledge" ? "selected" : ""} onClick={() => setFilter("chatKnowledge")}>KI-Wissen</button>
             <button className={filter === "connected" ? "selected" : ""} onClick={() => setFilter("connected")}>Verknüpft</button>
           </div>
           <div className="knowledge-graph-zoom" aria-label="Graph-Zoom">
@@ -301,25 +334,32 @@ function KnowledgeGraph({ items, relations, onSelect, onSelectRelation }: { item
           </div>
         </div>
       </div>
-      {filteredItems.length === 0 ? <p className="knowledge-graph-empty">Keine passenden Einträge. Passe die Suche oder den Filter an.</p> : (
+      {filteredItems.length === 0 ? <p className="knowledge-graph-empty">{items.length && filter === "important" && !query.trim() ? 'Unter „Alle“ findest du deine Einträge. Wähle für wichtige Einträge die Kategorie Anforderung, Entscheidung oder Präferenz.' : items.length ? "Keine passenden Einträge. Passe die Suche oder den Filter an." : "Hier erscheinen deine Erinnerungen, Notizen und gespeicherten Wissenspunkte."}</p> : (
         <div className="knowledge-graph-scroll">
-          <svg className="knowledge-graph" viewBox={`${viewX} ${viewY} ${viewWidth} ${viewHeight}`} role="img" aria-label="Knowledge Graph mit Memories, Documents und ihren Verbindungen">
+          <svg className="knowledge-graph" viewBox={`${viewX} ${viewY} ${viewWidth} ${viewHeight}`} role="group" aria-label="Wissensgraph mit verknüpften Einträgen und KI-Wissen">
             <defs><marker id="knowledge-arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L7,3 z" fill="#9370b7" /></marker></defs>
             {visibleRelations.map((relation) => {
               const source = positions.get(relation.source_id)!;
               const target = positions.get(relation.target_id)!;
               const middleX = (source.x + target.x) / 2;
               const middleY = (source.y + target.y) / 2;
-              return <g key={relation.id} className="knowledge-graph-edge" role="button" tabIndex={0} aria-label={`Verbindung ${relation.relation_type} bearbeiten`} onClick={() => onSelectRelation(relation)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onSelectRelation(relation); } }}><line x1={source.x} y1={source.y} x2={target.x} y2={target.y} markerEnd="url(#knowledge-arrow)" /><text x={middleX} y={middleY - 7} textAnchor="middle">{relation.relation_type}</text></g>;
+              const wiki = relation.id.startsWith("wiki:");
+              return <g key={relation.id} className="knowledge-graph-edge" role="button" tabIndex={0} aria-label={wiki ? `Wiki-Link von ${relation.source_title} zu ${relation.target_title} öffnen` : `Verbindung ${relation.relation_type} bearbeiten`} onClick={() => onSelectRelation(relation)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onSelectRelation(relation); } }}>
+                {wiki ? <path d={`M ${source.x + 138} ${source.y} C 961 ${source.y}, 961 ${target.y}, ${target.x + 143} ${target.y}`} markerEnd="url(#knowledge-arrow)" /> :
+                  <><line x1={source.x} y1={source.y} x2={target.x} y2={target.y} markerEnd="url(#knowledge-arrow)" /><text x={middleX} y={middleY - 7} textAnchor="middle">{relation.relation_type}</text></>}
+                {wiki && <title>{relation.source_title} → {relation.target_title}</title>}
+              </g>;
             })}
             {filteredItems.map((item) => {
               const position = positions.get(item.id)!;
+              const chatKnowledge = isChatKnowledge(item);
+              const label = chatKnowledge ? "KI-Wissen" : item.graphType === "memory" ? "Memory" : "Notiz";
               return (
-                <g key={`${item.graphType}-${item.id}`} className={`knowledge-graph-node ${item.graphType}`} role="button" tabIndex={0} aria-label={`${item.graphType === "memory" ? "Memory" : "Document"}: ${item.title}, öffnen`} onClick={() => onSelect(item)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onSelect(item); } }}>
+                <g key={`${item.graphType}-${item.id}`} className={`knowledge-graph-node ${chatKnowledge ? "chat-knowledge" : item.graphType}`} role="button" tabIndex={0} aria-label={`${label}: ${item.title}, öffnen`} onClick={() => onSelect(item)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onSelect(item); } }}>
                   <rect x={position.x - 138} y={position.y - 31} width="276" height="62" rx="12" />
                   <circle cx={position.x - 117} cy={position.y} r="5" />
                   <text className="knowledge-graph-node-title" x={position.x - 103} y={position.y - 2}>{item.title.length > 25 ? `${item.title.slice(0, 24)}…` : item.title}</text>
-                  <text className="knowledge-graph-node-category" x={position.x - 103} y={position.y + 16}>{item.category.replace(/^(Memory|Document) · /, "") || (item.graphType === "memory" ? "Memory" : "Document")}</text>
+                  <text className="knowledge-graph-node-category" x={position.x - 103} y={position.y + 16}>{item.category.replace(/^(Memory|Document) · /, "") || label}</text>
                   <title>{item.title}</title>
                 </g>
               );
@@ -328,32 +368,8 @@ function KnowledgeGraph({ items, relations, onSelect, onSelectRelation }: { item
         </div>
       )}
       {moreAvailable && <small className="knowledge-graph-limit">Ansicht begrenzt. Suche oder Filter eingrenzen, um weitere Knoten einzublenden.</small>}
-      <small className="knowledge-graph-hint">Klicke einen Knoten an, um den Eintrag zu öffnen und zu bearbeiten.</small>
+      <small className="knowledge-graph-hint">Klicke einen Knoten an, um den Eintrag zu öffnen.</small>
     </section>
-  );
-}
-
-const sakuraBlossoms = [
-  [3, 13, 22, -5], [7, 22, 29, -12], [11, 15, 24, -17],
-  [16, 29, 34, -9], [20, 11, 19, -14], [25, 19, 27, -22],
-  [29, 14, 23, -3], [34, 24, 31, -19], [39, 12, 21, -10],
-  [44, 27, 32, -26], [48, 16, 25, -15], [52, 12, 20, -4],
-  [56, 21, 28, -21], [61, 15, 24, -11], [66, 30, 36, -31],
-  [70, 12, 20, -13], [74, 20, 27, -6], [79, 15, 25, -22],
-  [83, 25, 33, -16], [87, 11, 21, -8], [92, 19, 29, -24],
-  [96, 14, 23, -12]
-];
-
-function SakuraBackground() {
-  return (
-    <div className="sakura-background" aria-hidden="true">
-      {sakuraBlossoms.map(([left, size, duration, delay]) => (
-        <span className="sakura-blossom" key={left} style={{
-          left: `${left}%`, width: size, height: size,
-          animationDuration: `${duration}s`, animationDelay: `${delay}s`
-        }} />
-      ))}
-    </div>
   );
 }
 
@@ -366,15 +382,11 @@ function DesktopClock() {
   }, []);
 
   const time = now.toLocaleTimeString("de-AT", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-  const [hours, minutes] = time.split(":");
   const date = now.toLocaleDateString("de-AT", { weekday: "long", day: "numeric", month: "long" });
 
   return (
     <div className="desktop-clock">
-      <time dateTime={time} aria-label={time}>
-        <span aria-hidden="true">{hours}</span>
-        <span aria-hidden="true">{minutes}</span>
-      </time>
+      <time dateTime={time}>{time}</time>
       <p>{date}</p>
     </div>
   );
@@ -383,13 +395,25 @@ function DesktopClock() {
 declare global {
   interface Window {
     unfeal: {
+      background: BackgroundJarvisApi;
       account: {
         status: () => Promise<import("./AccountGate").AccountStatus>;
-        authenticate: (mode: "register" | "login", name: string, password: string) => Promise<string>;
+        authenticate: (mode: "register" | "login", name: string, password: string) => Promise<import("./AccountGate").AccountStatus>;
         logout: () => Promise<void>;
       };
-      jarvis: { listApps: () => Promise<import("./WindowsAppLauncher").WindowsApp[]>; openApp: (id: string) => Promise<void>; openTool: (tool: string) => Promise<void> };
-      system: { metrics: () => Promise<SystemSample>; temperature: () => Promise<number | null> };
+      jarvis: {
+        listApps: () => Promise<import("./WindowsAppLauncher").WindowsApp[]>;
+        openApp: (id: string) => Promise<boolean>;
+        openTool: (tool: string) => Promise<boolean>;
+        chooseCliHarness: () => Promise<string | null>;
+        runCliHarness: (args: string[]) => Promise<{ exitCode: number; stdout: string; stderr: string } | null>;
+      };
+      system: {
+        metrics: () => Promise<SystemSample>;
+        temperature: () => Promise<number | null>;
+        graphics: () => Promise<GraphicsSample[] | null>;
+        storage: () => Promise<StorageSample | null>;
+      };
       updates: { version: () => Promise<string>; check: () => Promise<UpdateStatus>; install: (version: string) => Promise<void> };
       workspace: {
         choose: () => Promise<string | null>;
@@ -417,7 +441,7 @@ declare global {
           save: (providerId: RemoteChatProvider, apiKey: string) => Promise<boolean>;
           remove: (providerId: RemoteChatProvider) => Promise<boolean>;
         };
-        streamChat: (request: { provider: ChatProvider; model: string; messages: ChatMessage[]; workspaceFiles?: Array<{ name: string; content: string }>; multiAgent?: boolean; autoTeam?: AutoTeamSettings; agentIds?: AgentRoleId[]; agentProviders?: AgentProviderSelections; agentModels?: AgentModelSelections; includeKnowledge?: boolean; agentRounds?: number; maxCalls?: number }, onChunk: (delta: string) => void, onProgress?: (status: string) => void) => Promise<{ cancelled?: boolean }>;
+        streamChat: (request: { provider: ChatProvider; model: string; messages: ChatMessage[]; workspaceFiles?: Array<{ name: string; content: string }>; multiAgent?: boolean; autoTeam?: AutoTeamSettings; agentIds?: AgentRoleId[]; agentProviders?: AgentProviderSelections; agentModels?: AgentModelSelections; includeKnowledge?: boolean; agentRounds?: number; maxCalls?: number; factQuery?: string }, onChunk: (delta: string) => void, onProgress?: (status: string) => void) => Promise<{ cancelled?: boolean; freeModelsUnavailable?: boolean }>;
         cancelChat: () => void;
       };
       chats: {
@@ -435,7 +459,7 @@ declare global {
         history: { list: (limit?: number) => Promise<KnowledgeHistoryEvent[]> };
         outbox: { list: (limit?: number) => Promise<KnowledgeOutboxItem[]> };
         backup: { export: () => Promise<string | null>; restore: () => Promise<KnowledgeRestoreSummary | null> };
-        vault: { sync: () => Promise<KnowledgeVaultSync> };
+        vault: { sync: () => Promise<KnowledgeVaultSync>; open: () => Promise<void> };
         memories: {
           list: () => Promise<KnowledgeItem[]>;
           create: (item: KnowledgeInput) => Promise<KnowledgeItem>;
@@ -443,6 +467,7 @@ declare global {
           delete: (id: string) => Promise<boolean>;
         };
         documents: {
+          daily: (date: string) => Promise<KnowledgeItem>;
           list: () => Promise<KnowledgeItem[]>;
           create: (item: KnowledgeInput) => Promise<KnowledgeItem>;
           update: (id: string, item: Partial<KnowledgeInput>) => Promise<KnowledgeItem>;
@@ -462,7 +487,56 @@ declare global {
 }
 
 export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
-  const [activePage, setActivePage] = useState("Overview");
+  const [{ activePage, pageDirection }, setNavigation] = useState({ activePage: "Overview", pageDirection: "" });
+  const pageCanvas = useRef<HTMLDivElement>(null);
+  const pageDrag = useRef<{ id: number; x: number; y: number } | null>(null);
+
+  function setActivePage(next: string) {
+    setNavigation(current => next === current.activePage ? current : {
+      activePage: next,
+      pageDirection: pages.indexOf(next) > pages.indexOf(current.activePage) ? "forward" : "back"
+    });
+  }
+
+  function startPageDrag(event: PointerEvent<HTMLElement>) {
+    if (event.pointerType !== "mouse" || event.button !== 0 || event.shiftKey) return;
+    const target = event.target as Element;
+    if (target !== event.currentTarget && target !== pageCanvas.current && target.parentElement !== pageCanvas.current) return;
+    if (target.closest("button, a, input, select, textarea, [role=button], [contenteditable=true]")) return;
+    pageDrag.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function movePageDrag(event: PointerEvent<HTMLElement>) {
+    const drag = pageDrag.current;
+    if (!drag || drag.id !== event.pointerId) return;
+    const x = event.clientX - drag.x;
+    const y = event.clientY - drag.y;
+    if (Math.abs(y) > Math.abs(x) && Math.abs(y) > 16) {
+      cancelPageDrag();
+      return;
+    }
+    if (Math.abs(x) < 12 || Math.abs(x) < Math.abs(y) * 1.5) return;
+    const next = pages[pages.indexOf(activePage) + (x < 0 ? 1 : -1)];
+    if (next) pageCanvas.current?.style.setProperty("--page-drag", `${Math.max(-24, Math.min(24, x / 4))}px`);
+  }
+
+  function cancelPageDrag() {
+    pageDrag.current = null;
+    pageCanvas.current?.style.removeProperty("--page-drag");
+  }
+
+  function endPageDrag(event: PointerEvent<HTMLElement>) {
+    const drag = pageDrag.current;
+    if (!drag || drag.id !== event.pointerId) return;
+    cancelPageDrag();
+    const x = event.clientX - drag.x;
+    const y = event.clientY - drag.y;
+    if (Math.abs(x) < 72 || Math.abs(x) < Math.abs(y) * 1.5) return;
+    const next = pages[pages.indexOf(activePage) + (x < 0 ? 1 : -1)];
+    if (next) setActivePage(next);
+  }
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [message, setMessage] = useState("");
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectName, setProjectName] = useState("");
@@ -536,6 +610,12 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
   const [chatProgress, setChatProgress] = useState<string[]>([]);
   const [chatError, setChatError] = useState("");
   const [chatNotice, setChatNotice] = useState("");
+  const [factQuery, setFactQuery] = useState("");
+  const [factQueryOpen, setFactQueryOpen] = useState(false);
+  const [freeModelsUnavailable, setFreeModelsUnavailable] = useState(false);
+  const [paidModels, setPaidModels] = useState<RemoteModel[] | null>(null);
+  const [paidModel, setPaidModel] = useState("");
+  const [paidModelStatus, setPaidModelStatus] = useState("");
   const [knowledgeType, setKnowledgeType] = useState<"memory" | "document" | "relation" | "graph" | "history">("memory");
   const [knowledgeItems, setKnowledgeItems] = useState<KnowledgeItem[]>([]);
   const [knowledgeHistory, setKnowledgeHistory] = useState<KnowledgeHistoryEvent[]>([]);
@@ -560,6 +640,15 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
   const [knowledgeSearchComplete, setKnowledgeSearchComplete] = useState(false);
   const [searchingKnowledge, setSearchingKnowledge] = useState(false);
   const [knowledgeVaultStatus, setKnowledgeVaultStatus] = useState("");
+  const [notePreview, setNotePreview] = useState(false);
+  const [noteFilter, setNoteFilter] = useState("");
+  const [dailyLoading, setDailyLoading] = useState(false);
+  const noteEditor = useRef<HTMLTextAreaElement>(null);
+  const noteLinks = useMemo(() => indexNoteLinks(knowledgeType === "document" ? knowledgeItems : []), [knowledgeType, knowledgeItems]);
+  const graphNotes = useMemo(() => knowledgeType === "graph"
+    ? relationItems.filter((item) => item.category.startsWith("Document ·"))
+    : [], [knowledgeType, relationItems]);
+  const indexForGraph = useMemo(() => indexNoteLinks(graphNotes), [graphNotes]);
 
   function agentProviderFor(roleId: AgentRoleId) {
     return agentProviderSelections[roleId] || chatProvider;
@@ -669,6 +758,7 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
     setKnowledgeTitle("");
     setKnowledgeContent("");
     setKnowledgeCategory("");
+    setNotePreview(false);
     setEditingRelationId(null);
     setRelationLabel("");
   }
@@ -771,20 +861,83 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
   }
 
   function openSearchResult(item: KnowledgeSearchResult) {
-    setKnowledgeType(item.type);
+    openKnowledgeEditor(item, item.type);
+  }
+
+  function openKnowledgeEditor(item: KnowledgeItem, type: KnowledgeEntityType = "document", preview = false) {
+    setKnowledgeType(type);
     setEditingKnowledgeId(item.id);
     setKnowledgeTitle(item.title);
     setKnowledgeContent(item.content);
     setKnowledgeCategory(item.category);
+    setNotePreview(preview);
+    setKnowledgeError("");
   }
 
   function openGraphNode(item: KnowledgeGraphNode) {
-    setKnowledgeType(item.graphType);
-    setEditingKnowledgeId(item.id);
-    setKnowledgeTitle(item.title);
-    setKnowledgeContent(item.content);
-    setKnowledgeCategory(item.category.replace(/^(Memory|Document) · /, ""));
+    openKnowledgeEditor({ ...item, category: item.category.replace(/^(Memory|Document) · /, "") }, item.graphType);
+  }
+
+  async function openDailyNote() {
+    const date = new Date();
+    const key = [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
+    setDailyLoading(true);
     setKnowledgeError("");
+    try {
+      openKnowledgeEditor(await window.unfeal.knowledge.documents.daily(key));
+      await loadKnowledge();
+    } catch (error) {
+      console.error(error);
+      setKnowledgeError("Die Tagesnotiz konnte nicht geöffnet werden.");
+    } finally {
+      setDailyLoading(false);
+    }
+  }
+
+  async function openVaultFolder() {
+    setKnowledgeError("");
+    try {
+      await window.unfeal.knowledge.vault.open();
+    } catch (error) {
+      console.error(error);
+      setKnowledgeError("Der Vault-Ordner konnte nicht geöffnet werden.");
+    }
+  }
+
+  function insertNoteLink(id: string) {
+    const target = knowledgeItems.find((item) => item.id === id);
+    if (!target) return;
+    const label = target.title.replace(/[\[\]|\r\n]/g, " ");
+    const link = `[[${target.id}|${label}]]`;
+    const start = noteEditor.current?.selectionStart ?? knowledgeContent.length;
+    const end = noteEditor.current?.selectionEnd ?? start;
+    if (knowledgeContent.length - (end - start) + link.length > 1_000_000) return;
+    setKnowledgeContent(knowledgeContent.slice(0, start) + link + knowledgeContent.slice(end));
+    requestAnimationFrame(() => {
+      noteEditor.current?.focus();
+      noteEditor.current?.setSelectionRange(start + link.length, start + link.length);
+    });
+  }
+
+  function followNoteLink(item: KnowledgeItem) {
+    if (item.id === editingKnowledgeId) return;
+    const saved = knowledgeItems.find((note) => note.id === editingKnowledgeId);
+    if (knowledgeTitle !== (saved?.title ?? "") || knowledgeContent !== (saved?.content ?? "") || knowledgeCategory !== (saved?.category ?? "")) {
+      setKnowledgeError("Speichere zuerst deine Änderungen oder brich die Bearbeitung ab.");
+      return;
+    }
+    openKnowledgeEditor(item, "document", true);
+  }
+
+  function useNoteInChat(item: KnowledgeItem) {
+    const note = [`# ${item.title}`, item.content].join("\n\n");
+    const draft = [message.trimEnd(), note].filter(Boolean).join("\n\n");
+    if (draft.length > 20000) {
+      setKnowledgeError("Notiz und Chat-Entwurf überschreiten zusammen 20.000 Zeichen.");
+      return;
+    }
+    setMessage(draft);
+    setActivePage("AI Chat");
   }
 
   function openGraphRelation(relation: KnowledgeRelation) {
@@ -1194,6 +1347,9 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
         return;
       }
       if (id !== chatId) clearWorkspace();
+      setChatProgress([]);
+      setFreeModelsUnavailable(false);
+      setFactQuery("");
       setChatId(chat.id);
       const savedModel = parseChatModel(chat.model);
       const savedTeam = savedAutoTeam(chat.model);
@@ -1226,6 +1382,9 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
         clearWorkspace();
         setChatId(null);
         setChatMessages([]);
+        setChatProgress([]);
+        setFreeModelsUnavailable(false);
+        setFactQuery("");
         setMessage("");
       }
     } catch (error) {
@@ -1262,19 +1421,35 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
     }
   }
 
-  async function sendChatMessage(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function loadPaidModels() {
+    setPaidModelStatus("OpenRouter-Modelle werden geladen …");
+    try {
+      const models = (await window.unfeal.providers.models("openrouter")).filter((model) => model.paid);
+      setPaidModels(models);
+      setPaidModelStatus(models.length ? "" : "OpenRouter bietet gerade keine passenden kostenpflichtigen Modelle an.");
+    } catch {
+      setPaidModelStatus("Der OpenRouter-Katalog ist gerade nicht erreichbar. Du kannst es erneut versuchen.");
+    }
+  }
+
+  async function sendChatMessage(event?: React.FormEvent<HTMLFormElement>, paidRetryModel?: string) {
+    event?.preventDefault();
     const content = message.trim();
     if (!content || chatLoading) return;
-    if (autoTeamActive && (autoTeamActive.ceiling < 0 || autoTeamActive.ceiling > 1000)) {
+    const requestProvider = paidRetryModel ? "openrouter" : chatProvider;
+    const requestModel = paidRetryModel || chatModel;
+    const requestTeam = paidRetryModel ? null : autoTeamActive;
+    const requestMultiAgent = !paidRetryModel && multiAgentMode;
+    const query = factQuery.trim();
+    if (requestTeam && (requestTeam.ceiling < 0 || requestTeam.ceiling > 1000)) {
       setChatError("Gib ein Output-Preislimit zwischen 0 und 1.000 Dollar ein.");
       return;
     }
-    if (!chatModel && !autoTeamActive) {
+    if (!requestModel && !requestTeam) {
       setChatError(chatProvider === "ollama" ? "Wähle zuerst ein verfügbares Ollama-Modell aus." : `Wähle zuerst ein verfügbares ${chatProviderNames[chatProvider]}-Modell aus.`);
       return;
     }
-    const missingAgentModel = multiAgentMode && !autoTeamActive && agentRoleIds.find((id) => {
+    const missingAgentModel = requestMultiAgent && !requestTeam && agentRoleIds.find((id) => {
       const provider = agentProviderFor(id);
       const selectedModel = agentModelFor(id);
       return !selectedModel || !modelsForProvider(provider).some((model) => model.id === selectedModel);
@@ -1286,7 +1461,7 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
     const userMessage: ChatMessage = { role: "user", content };
     const outgoingAgentProviders: AgentProviderSelections = {};
     const outgoingAgentModels: AgentModelSelections = {};
-    if (multiAgentMode && !autoTeamActive) {
+    if (requestMultiAgent && !requestTeam) {
       for (const id of agentRoleIds) {
         outgoingAgentProviders[id] = agentProviderFor(id);
         outgoingAgentModels[id] = agentModelFor(id);
@@ -1296,6 +1471,8 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
     setChatMessages((current) => [...current, userMessage]);
     setMessage("");
     setChatError("");
+    setChatNotice("");
+    setFreeModelsUnavailable(false);
     setChatProgress([]);
     setChatLoading(true);
     try {
@@ -1311,16 +1488,27 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
       setChatMessages((current) => [...current, { role: "assistant", content: "" }]);
       try {
         const streamResult = await window.unfeal.providers.streamChat({
-          provider: autoTeamActive ? "openrouter" : chatProvider,
-          model: autoTeamActive ? "auto-team" : chatModel,
+          provider: requestTeam ? "openrouter" : requestProvider,
+          model: requestTeam ? "auto-team" : requestModel,
           messages: history,
           includeKnowledge,
+          ...(query ? { factQuery: query } : {}),
           ...(!multiAgentMode && workspaceFiles.length ? { workspaceFiles } : {}),
-          ...(autoTeamActive ? { multiAgent: true, autoTeam: autoTeamActive } : multiAgentMode ? { multiAgent: true, agentIds: agentRoleIds, agentProviders: outgoingAgentProviders, agentModels: outgoingAgentModels, includeKnowledge, agentRounds, maxCalls: maxAgentCalls } : {})
+          ...(requestTeam ? { multiAgent: true, autoTeam: requestTeam } : requestMultiAgent ? { multiAgent: true, agentIds: agentRoleIds, agentProviders: outgoingAgentProviders, agentModels: outgoingAgentModels, agentRounds, maxCalls: maxAgentCalls } : {})
         }, updateAssistant, (status) => setChatProgress((current) => [...current.slice(-4), status]));
+        if (streamResult.freeModelsUnavailable) {
+          setChatMessages((current) => current.slice(0, -2));
+          setMessage(content);
+          setPaidModels(null);
+          setPaidModel("");
+          setPaidModelStatus("");
+          setFreeModelsUnavailable(true);
+          return;
+        }
         if (streamResult.cancelled && !reply.trim()) {
           setChatMessages((current) => current.slice(0, -2));
-          setChatError(multiAgentMode ? "Agentenrunde wurde gestoppt." : "Antwort wurde gestoppt.");
+          setMessage(content);
+          setChatNotice(requestMultiAgent ? "Agentenrunde wurde gestoppt." : "Antwort wurde gestoppt.");
           return;
         }
         completed = !streamResult.cancelled;
@@ -1330,7 +1518,7 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
         if (!reply.trim()) {
           setChatMessages((current) => current.slice(0, -2));
           setMessage(content);
-          setChatError(multiAgentMode ? (error instanceof Error && error.message.startsWith("Agentenlauf:") ? error.message : "Das Agenten-Team konnte keine Antwort liefern. Sieh im Agentenfortschritt nach.") : chatProvider === "ollama" ? "Ollama konnte nicht antworten. Prüfe, ob Ollama läuft und das Modell verfügbar ist." : `${chatProviderNames[chatProvider]} konnte nicht antworten. Prüfe API-Schlüssel, Modellzugriff und API-Guthaben.`);
+          setChatError(requestMultiAgent ? (error instanceof Error && error.message.startsWith("Agentenlauf:") ? error.message : "Das Agenten-Team konnte keine Antwort liefern. Sieh im Agentenfortschritt nach.") : requestProvider === "ollama" ? "Ollama konnte nicht antworten. Prüfe, ob Ollama läuft und das Modell verfügbar ist." : `${chatProviderNames[requestProvider]} konnte nicht antworten. Prüfe API-Schlüssel, Modellzugriff und API-Guthaben.`);
           return;
         }
       }
@@ -1339,17 +1527,18 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
       try {
         const saved = await window.unfeal.chats.saveTurn({
           ...(chatId ? { id: chatId } : {}),
-          model: autoTeamActive
-            ? `auto-team:${autoTeamActive.count}:${autoTeamActive.rounds}:${autoTeamActive.ceiling.toFixed(4)}:${autoTeamActive.free ? "free" : autoTeamActive.sort}`
-            : multiAgentMode
+          model: requestTeam
+            ? `auto-team:${requestTeam.count}:${requestTeam.rounds}:${requestTeam.ceiling.toFixed(4)}:${requestTeam.free ? "free" : requestTeam.sort}`
+            : requestMultiAgent
             ? `multi-config:${encodeURIComponent(JSON.stringify({ agentRoleIds, agentProviderSelections: outgoingAgentProviders, agentModelSelections: outgoingAgentModels, includeKnowledge, agentRounds, maxAgentCalls, provider: chatProvider, model: chatModel }))}`
-            : `${chatProvider}:${chatModel}`,
+            : `${requestProvider}:${requestModel}`,
           messages: [userMessage, assistantMessage]
         });
         setChatId(saved.id);
-        if (autoKnowledge && !multiAgentMode && completed) {
+        setFactQuery("");
+        if (autoKnowledge && !paidRetryModel && !requestMultiAgent && completed) {
           void window.unfeal.chats.summarize(saved.id).then((updated) => {
-            if (updated) setAutoKnowledgeStatus("Knowledge-Memory aus dem Chat aktualisiert.");
+            if (updated) setAutoKnowledgeStatus("Einzelne Wissenspunkte für den Graphen gespeichert.");
           }).catch((error) => {
             console.error(error);
             setAutoKnowledgeStatus("Das Chatwissen konnte nicht aktualisiert werden.");
@@ -1445,38 +1634,48 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
   }
 
   const matchingChats = chatSearch.trim() ? chatSessions : chatSessions.slice(0, 8);
+  const agentProviders = [...new Set([chatProvider, ...agentRoleIds.map(agentProviderFor)])];
+  const chatDataProvider = autoTeamActive ? "OpenRouter API" : (multiAgentMode ? agentProviders : [chatProvider])
+    .map((provider) => provider === "ollama" ? "Ollama lokal" : `${chatProviderNames[provider]} API`).join(" + ");
 
   function renderPage() {
     switch (activePage) {
       case "AI Chat":
         return (
           <div className="chat-page">
-            <div className="eyebrow">LOCAL AI INTERFACE</div>
             <div className="chat-heading">
-              <div><h1>AI <span>Chat</span></h1><p>{chatProvider === "ollama" ? "Unterhaltung mit deinem lokalen Ollama-Modell." : `Unterhaltung mit ${chatProviderNames[chatProvider]} über die API.`}</p></div>
-              <div className="chat-model-picker">
-                {chatMessages.length > 0 && <button type="button" className="chat-export-button" onClick={exportCurrentChat} disabled={chatLoading}>Exportieren</button>}
-                <button type="button" aria-pressed={jarvisMode} onClick={() => setJarvisMode(!jarvisMode)}>JARVIS</button>
-                <label htmlFor="chat-provider">PROVIDER</label>
-                <select id="chat-provider" value={chatProvider} onChange={(event) => { setChatModel(""); setAgentProviderSelections({}); setAgentModelSelections({}); setChatProvider(event.target.value as ChatProvider); }} disabled={chatLoading}>
+              <div><h1>KI-Chat</h1></div>
+              <div className="chat-model-picker" role="group" aria-label="Modell und Chat-Werkzeuge">
+                <select aria-label="KI-Anbieter" id="chat-provider" value={chatProvider} onChange={(event) => { setChatModel(""); setAgentProviderSelections({}); setAgentModelSelections({}); setChatProvider(event.target.value as ChatProvider); }} disabled={chatLoading}>
                   <option value="ollama">Ollama · lokal</option>
                   <option value="anthropic">Claude · API</option>
                   <option value="openai">OpenAI · API</option>
                   <option value="gemini">Gemini · API</option>
                   <option value="openrouter">OpenRouter · API</option>
                 </select>
-                <label htmlFor="chat-model">MODELL</label>
-                <select id="chat-model" value={chatModel} onChange={(event) => setChatModel(event.target.value)} disabled={loadingModels || (chatProvider === "ollama" ? models.length === 0 : remoteModels.length === 0)}>
+                <select aria-label="KI-Modell" id="chat-model" value={chatModel} onChange={(event) => setChatModel(event.target.value)} disabled={chatLoading || loadingModels || (chatProvider === "ollama" ? models.length === 0 : remoteModels.length === 0)}>
                   {chatProvider === "ollama"
                     ? models.length === 0 ? <option value="">Kein Modell verfügbar</option> : models.map((model) => <option key={model.name} value={model.name}>{model.name}</option>)
                     : remoteModels.length === 0 ? <option value="">Kein {chatProviderNames[chatProvider]}-Modell verfügbar</option> : remoteModels.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
                 </select>
-                <button type="button" onClick={loadModels} disabled={loadingModels}>{loadingModels ? "Lade …" : "↻"}</button>
+                <button type="button" onClick={loadModels} disabled={loadingModels} aria-label="Modellliste aktualisieren" title="Modellliste aktualisieren">{loadingModels ? "…" : "↻"}</button>
+                <div className="chat-active-modes" role="status">
+                  {jarvisMode && <span>JARVIS</span>}
+                  {multiAgentMode && <span>{autoTeamActive ? "Auto-Team" : "Multi-Agent"}</span>}
+                </div>
+                <button type="button" className="chat-options-trigger" popoverTarget="chat-options">Chatoptionen</button>
+              </div>
+            </div>
+            <div id="chat-options" popover="auto" className="chat-options" role="region" aria-label="Chatoptionen">
+              <div className="chat-option-actions">
+                <button type="button" aria-pressed={jarvisMode} onClick={() => setJarvisMode(!jarvisMode)}>JARVIS</button>
+                {chatMessages.length > 0 && <button type="button" onClick={exportCurrentChat} disabled={chatLoading}>Exportieren</button>}
+              </div>
                 <label className="agent-mode-toggle"><input type="checkbox" checked={multiAgentMode} onChange={(event) => setMultiAgentMode(event.target.checked)} disabled={chatLoading} /> Multi-Agent</label>
                 {multiAgentMode && <label className="agent-mode-toggle">
                   <input type="checkbox" checked={Boolean(autoTeam)} disabled={chatLoading}
                     onChange={(event) => setAutoTeam(event.target.checked ? defaultAutoTeam : null)} />
-                  JARVIS-Team automatisch
+                  Auto-Team mit OpenRouter
                 </label>}
                 {multiAgentMode && !autoTeamActive && <><fieldset className="agent-role-picker" disabled={chatLoading}><legend>AGENTEN</legend>{agentRoles.map((agent) => {
                   const selected = agentRoleIds.includes(agent.id);
@@ -1510,9 +1709,30 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
                     </select>}
                     {selected && modelError && <small className="agent-model-error">{modelError}</small>}
                   </div>;
-                })}</fieldset><label htmlFor="knowledge-context-toggle" className="agent-mode-toggle"><input id="knowledge-context-toggle" type="checkbox" checked={includeKnowledge} onChange={(event) => setIncludeKnowledge(event.target.checked)} disabled={chatLoading} />Knowledge-Kontext</label>{includeKnowledge && <small className="knowledge-sharing-note">{[...new Set([chatProvider, ...agentRoleIds.map(agentProviderFor)])].some((provider) => provider !== "ollama") ? `Relevante Auszüge gehen an ${[...new Set([chatProvider, ...agentRoleIds.map(agentProviderFor)])].filter((provider) => provider !== "ollama").map((provider) => chatProviderNames[provider]).join(", ")} API.` : "Relevante Auszüge bleiben lokal bei Ollama."}</small>}<label htmlFor="agent-rounds">RUNDEN</label><select id="agent-rounds" value={agentRounds} onChange={(event) => setAgentRounds(Number(event.target.value))} disabled={chatLoading}><option value={1}>1 Runde</option><option value={2} disabled={agentCount * 2 + 1 > maxAgentCalls}>2 Runden</option><option value={3} disabled={agentCount * 3 + 1 > maxAgentCalls}>3 Runden</option></select><label htmlFor="agent-call-limit">LIMIT</label><select id="agent-call-limit" value={maxAgentCalls} onChange={(event) => updateMaxAgentCalls(Number(event.target.value))} disabled={chatLoading}>{Array.from({ length: 11 }, (_, index) => index + 3).map((value) => <option key={value} value={value}>{value} Aufrufe</option>)}</select><small className="agent-call-count">{agentCount * agentRounds + 1}/{maxAgentCalls}</small></>}
-              </div>
-            </div>
+                })}</fieldset>
+                <label className="agent-mode-toggle">
+                  <input type="checkbox" checked={includeKnowledge} onChange={(event) => setIncludeKnowledge(event.target.checked)} disabled={chatLoading} />
+                  Wissensauszüge verwenden
+                </label>
+                {includeKnowledge && <small className="knowledge-sharing-note">
+                  {agentProviders.some((provider) => provider !== "ollama")
+                    ? `Relevante Auszüge werden an ${agentProviders.filter((provider) => provider !== "ollama").map((provider) => chatProviderNames[provider]).join(", ")} gesendet.`
+                    : "Relevante Auszüge bleiben lokal bei Ollama."}
+                </small>}
+                <div className="chat-agent-limits">
+                  <label>Runden
+                    <select value={agentRounds} onChange={(event) => setAgentRounds(Number(event.target.value))} disabled={chatLoading}>
+                      {[1, 2, 3].map((rounds) => <option key={rounds} value={rounds} disabled={rounds > 1 && agentCount * rounds + 1 > maxAgentCalls}>{rounds}</option>)}
+                    </select>
+                  </label>
+                  <label>Maximale Aufrufe
+                    <select value={maxAgentCalls} onChange={(event) => updateMaxAgentCalls(Number(event.target.value))} disabled={chatLoading}>
+                      {Array.from({ length: 11 }, (_, index) => index + 3).map((value) => <option key={value} value={value}>{value}</option>)}
+                    </select>
+                  </label>
+                  <small className="agent-call-count">{agentCount * agentRounds + 1}/{maxAgentCalls} Aufrufe</small>
+                </div>
+                </>}
             {autoTeamActive && <fieldset className="agent-role-picker auto-team-settings" disabled={chatLoading}>
               <legend>JARVIS-Team · OpenRouter</legend>
               <label>Agenten <select value={autoTeamActive.count} onChange={(event) => setAutoTeam({ ...autoTeamActive, count: Number(event.target.value) })}>
@@ -1521,20 +1741,28 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
               <label>Runden <select value={autoTeamActive.rounds} onChange={(event) => setAutoTeam({ ...autoTeamActive, rounds: Number(event.target.value) })}>
                 {[1, 2, 3].map((rounds) => <option key={rounds}>{rounds}</option>)}
               </select></label>
-              <label><input type="checkbox" checked={Boolean(autoTeamActive.free)}
-                onChange={(event) => setAutoTeam({ ...autoTeamActive, free: event.target.checked })} />
-                Nur Gratis-Modelle (rotierend)
-              </label>
+              <label>Agentenprofil <select value={autoTeamActive.free ? "free" : autoTeamActive.sort === "quality" ? "quality" : "output"}
+                onChange={(event) => {
+                  const profile = event.target.value;
+                  setAutoTeam({ ...autoTeamActive, free: profile === "free",
+                    sort: profile === "quality" ? "quality" : "output" });
+                }}>
+                <option value="free">Kostenlose Agenten</option>
+                <option value="output">Günstige Agenten</option>
+                <option value="quality">Für komplexe Aufgaben · mehr Token</option>
+              </select></label>
+              {!autoTeamActive.free && autoTeamActive.sort !== "quality" &&
+                <label>Preispriorität <select value={autoTeamActive.sort}
+                  onChange={(event) => setAutoTeam({ ...autoTeamActive, sort: event.target.value === "input" ? "input" : "output" })}>
+                  <option value="output">Günstigste Ausgabe</option>
+                  <option value="input">Günstigste Eingabe</option>
+                </select></label>}
               <label>Max. $ pro Mio. Output-Token <input type="number" min="0" max="1000" step="0.0001" disabled={autoTeamActive.free} value={autoTeamActive.free ? 0 : autoTeamActive.ceiling}
                 onChange={(event) => setAutoTeam({ ...autoTeamActive, ceiling: Number(event.target.value) })} /></label>
-              <label>Modell sortieren nach <select disabled={autoTeamActive.free} value={autoTeamActive.sort}
-                onChange={(event) => setAutoTeam({ ...autoTeamActive, sort: event.target.value === "input" ? "input" : "output" })}>
-                <option value="output">Günstigste Ausgabe</option><option value="input">Günstigste Eingabe</option>
-              </select></label>
               <label><input type="checkbox" checked={includeKnowledge} onChange={(event) => setIncludeKnowledge(event.target.checked)} /> Knowledge-Kontext</label>
               <p>Bis zu {autoTeamActive.count * autoTeamActive.rounds + 2} OpenRouter-Aufrufe inklusive Teamplanung und Zusammenfassung. {autoTeamActive.free ? "Gratis-Modelle unterliegen OpenRouter-Kontingenten." : "Eingabe-Token werden separat berechnet."}</p>
+              {!autoTeamActive.free && autoTeamActive.sort === "quality" && <p>Bevorzugt Reasoning-Modelle mit großem Kontext. Bis zu 6.144 Ausgabe-Token pro Aufruf.</p>}
             </fieldset>}
-            {modelsError && <p className="chat-error" role="alert">{modelsError}</p>}
             {!multiAgentMode && <div className="knowledge-actions">
               <label className="agent-mode-toggle">
                 <input type="checkbox" checked={autoKnowledge} onChange={(event) => {
@@ -1542,13 +1770,13 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
                   localStorage.setItem("unfeal-auto-knowledge", String(event.target.checked));
                   setAutoKnowledgeStatus("");
                 }} disabled={chatLoading} />
-                Automatisch in Knowledge speichern
+                Wichtige Punkte für den Graphen speichern
               </label>
               <label className="agent-mode-toggle">
                 <input type="checkbox" checked={includeKnowledge} onChange={(event) => setIncludeKnowledge(event.target.checked)} disabled={chatLoading} />
                 Knowledge-Kontext
               </label>
-              {autoKnowledge && <small>Nach jeweils fünf Gesprächsrunden aktualisiert das gewählte Modell eine Memory.{chatProvider !== "ollama" && ` Die Zusammenfassung läuft über die ${chatProviderNames[chatProvider]} API.`}</small>}
+              {autoKnowledge && <small>Nach jeder Antwort sucht das Modell in deinen Nachrichten nach Anforderungen, Entscheidungen und Präferenzen.{chatProvider !== "ollama" && ` Dafür werden Nachrichtenauszüge an die ${chatProviderNames[chatProvider]} API gesendet.`}</small>}
               {includeKnowledge && chatProvider !== "ollama" && <small>Passende Knowledge-Auszüge werden an die {chatProviderNames[chatProvider]} API gesendet.</small>}
             </div>}
             {!multiAgentMode && <section className="chat-workspace" aria-label="Arbeitsordner">
@@ -1566,9 +1794,26 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
               </>}
               {workspaceError && <p className="chat-error" role="alert">{workspaceError}</p>}
             </section>}
+            </div>
+            {modelsError && <p className="chat-error" role="alert">{modelsError}</p>}
             {autoKnowledgeStatus && <small role="status">{autoKnowledgeStatus}</small>}
             {chatError && <p className="chat-error" role="alert">{chatError}</p>}
             {chatNotice && <p className="chat-success" role="status">{chatNotice}</p>}
+            {freeModelsUnavailable && <section className="chat-paid-option" aria-label="Kostenpflichtige Alternative">
+              <p role="status">Die Gratis-Modelle sind momentan nicht verfügbar. Die Anfrage wurde gestoppt. Dein Entwurf ist erhalten.</p>
+              {paidModels?.length ? <>
+                <label htmlFor="paid-retry-model">Kostenpflichtiges OpenRouter-Modell</label>
+                <select id="paid-retry-model" value={paidModel} onChange={(event) => setPaidModel(event.target.value)}>
+                  <option value="">Modell auswählen</option>
+                  {paidModels.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
+                </select>
+                <button type="button" disabled={chatLoading || !paidModel || !message.trim()} onClick={() => void sendChatMessage(undefined, paidModel)}>
+                  Kostenpflichtig als Einzelantwort senden
+                </button>
+              </> : <button type="button" disabled={paidModelStatus === "OpenRouter-Modelle werden geladen …"} onClick={() => void loadPaidModels()}>Bezahlte Modelle anzeigen</button>}
+              {paidModelStatus && <small role="status">{paidModelStatus}</small>}
+              <button type="button" onClick={() => setFreeModelsUnavailable(false)}>Schließen</button>
+            </section>}
             <div
               className="chat-messages"
               role="log"
@@ -1580,17 +1825,17 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
                 shouldAutoScrollChatRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
               }}
             >
-              {chatMessages.length === 0 && !chatLoading && <div className="chat-empty"><span>✧</span><strong>Womit kann ich dir helfen?</strong><small>Deine Unterhaltung bleibt in dieser Sitzung.</small></div>}
+              {chatMessages.length === 0 && !chatLoading && <div className="chat-empty"><strong>Beginne mit einer Nachricht</strong></div>}
               {chatMessages.map((chatMessage, index) => (
                 <article className={`chat-message ${chatMessage.role}`} key={`${index}-${chatMessage.role}`}>
-                  <span>{chatMessage.role === "user" ? "DU" : chatProvider === "ollama" ? chatModel : `${chatProviderNames[chatProvider].toUpperCase()} · ${chatModel}`}</span>
+                  <span>{chatMessage.role === "user" ? "Du" : "Antwort"}</span>
                   <ChatMessageContent text={chatMessage.content} />
                 </article>
               ))}
-              {!chatLoading && !jarvisMode && multiAgentMode && chatProgress.length > 0 && <ul className="chat-progress-lines" aria-label="Agentenfortschritt">
+              {!chatLoading && (!jarvisMode || !multiAgentMode) && chatProgress.length > 0 && <ul className="chat-progress-lines" aria-label="Anfrageverlauf">
                 {chatProgress.map((status, index) => <li key={index}>{status}</li>)}
               </ul>}
-              {chatLoading && <div className="chat-thinking" role="status">{multiAgentMode ? <><span>{autoTeamActive ? `JARVIS · bis zu ${autoTeamActive.count} Agenten in ${autoTeamActive.rounds} Runde(n)` : `${agentRoleIds.map((id) => agentRoles.find((agent) => agent.id === id)?.label).filter(Boolean).join(", ")} prüfen die Aufgabe in ${agentRounds} Runde${agentRounds === 1 ? "" : "n"}; der Manager fasst zusammen …`}</span>{chatProgress.length > 0 && <small className="chat-progress-lines">{chatProgress.slice(-4).map((status, index) => <span key={`${index}-${status}`}>{status}</span>)}</small>}</> : `${chatModel} antwortet …`}</div>}
+              {chatLoading && <div className="chat-thinking" role="status">{multiAgentMode ? <><span>{autoTeamActive ? `JARVIS · bis zu ${autoTeamActive.count} Agenten in ${autoTeamActive.rounds} Runde(n)` : `${agentRoleIds.map((id) => agentRoles.find((agent) => agent.id === id)?.label).filter(Boolean).join(", ")} prüfen die Aufgabe in ${agentRounds} Runde${agentRounds === 1 ? "" : "n"}; der Manager fasst zusammen …`}</span>{chatProgress.length > 0 && <small className="chat-progress-lines">{chatProgress.slice(-4).map((status, index) => <span key={`${index}-${status}`}>{status}</span>)}</small>}</> : chatProgress.at(-1) || `${chatModel} antwortet …`}</div>}
             </div>
             {jarvisMode && <JarvisPanel
               busy={chatLoading}
@@ -1608,27 +1853,42 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
               reply={[...chatMessages].reverse().find((entry) => entry.role === "assistant")?.content ?? ""}
               onDictation={(text) => setMessage((current) => [current.trimEnd(), text].filter(Boolean).join(" ").slice(0, 20000))}
             />}
-            <form className="chat-composer" onSubmit={sendChatMessage}>
-              <textarea
-                value={message}
-                onChange={(event) => setMessage(event.target.value)}
-                onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }}
-                placeholder="Schreibe eine Nachricht … (Enter zum Senden, Shift+Enter für neue Zeile)"
-                maxLength={20000}
-                disabled={chatLoading}
-              />
-              {chatLoading ? <button type="button" className="chat-stop" onClick={() => window.unfeal.providers.cancelChat()} aria-label="Antwort stoppen" title="Antwort stoppen">■</button> : <button type="submit" disabled={!message.trim() || (!chatModel && !autoTeamActive)} aria-label="Nachricht senden">↑</button>}
-            </form>
-            <small className="chat-privacy-note">{autoTeamActive ? `OPENROUTER API · ${includeKnowledge ? "KNOWLEDGE-AUSZÜGE WERDEN MITGESENDET" : "KNOWLEDGE AUS"} · CHAT LOKAL GESPEICHERT` : multiAgentMode ? `MULTI-AGENT · ${agentCount} × ${agentRounds} + MANAGER = ${agentCount * agentRounds + 1}/${maxAgentCalls} MODELLAUFRUFE · ${[...new Set([chatProvider, ...agentRoleIds.map(agentProviderFor)])].map((provider) => provider === "ollama" ? "OLLAMA LOKAL" : `${chatProviderNames[provider].toUpperCase()} API`).join(" + ")} · ${includeKnowledge ? "KNOWLEDGE-AUSZÜGE WERDEN MITGESENDET" : "KNOWLEDGE AUS"} · CHAT LOKAL GESPEICHERT` : chatProvider === "ollama" ? "LOKAL ÜBER OLLAMA · CHATS BLEIBEN LOKAL GESPEICHERT" : `${chatProviderNames[chatProvider].toUpperCase()} API · CHATS BLEIBEN LOKAL GESPEICHERT`}</small>
+            <div className="chat-input-surface">
+              <button type="button" className="chat-fact-toggle" aria-expanded={factQueryOpen} aria-controls="chat-fact-query"
+                data-active={Boolean(factQuery.trim())} onClick={() => setFactQueryOpen(!factQueryOpen)}>
+                Faktencheck{factQuery.trim() && " aktiv"}
+              </button>
+              <label className="chat-fact-query" id="chat-fact-query" hidden={!factQueryOpen}>
+                Wikipedia-Suchbegriffe <input value={factQuery} onChange={(event) => setFactQuery(event.target.value)} maxLength={200} disabled={chatLoading}
+                  placeholder="Thema oder Suchbegriffe eingeben" />
+              </label>
+              <form className="chat-composer" onSubmit={sendChatMessage}>
+                <textarea
+                  value={message}
+                  onChange={(event) => setMessage(event.target.value)}
+                  onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }}
+                  placeholder="Nachricht schreiben …"
+                  aria-label="Nachricht"
+                  maxLength={20000}
+                  disabled={chatLoading}
+                />
+                {chatLoading ? <button type="button" className="chat-stop" onClick={() => window.unfeal.providers.cancelChat()} aria-label="Antwort stoppen" title="Antwort stoppen">■</button> : <button type="submit" disabled={!message.trim() || (!chatModel && !autoTeamActive)} aria-label="Nachricht senden">↑</button>}
+              </form>
+            </div>
+            <small className="chat-privacy-note">
+              {chatDataProvider} · Chat lokal gespeichert
+              {includeKnowledge && " · Wissensauszüge im Modellkontext"}
+              {!multiAgentMode && workspaceFiles.length > 0 && ` · ${workspaceFiles.length} Arbeitsdateien im Modellkontext`}
+            </small>
           </div>
         );
 
       case "Projects":
         return (
           <div className="welcome">
-            <div className="eyebrow">WORKSPACE / LOCAL STORAGE</div>
             <h1>Your <span>Projects</span></h1>
             <p>Erstelle und verwalte deine lokalen Projekte.</p>
+            <BackgroundJarvis projects={projects} />
 
             <form onSubmit={createProject} style={{ maxWidth: 600, margin: "28px auto" }}>
               <input
@@ -1733,7 +1993,6 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
       case "Models":
         return (
           <div className="welcome">
-            <div className="eyebrow">OLLAMA / LOCAL AI</div>
             <h1>Local <span>Models</span></h1>
             <p>Verwalte deine lokal installierten KI-Modelle.</p>
             <ModelAdvisor installed={models.map(({ name }) => name)} />
@@ -1770,7 +2029,6 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
             </div>
 
             <section className="hf-catalog">
-              <div className="eyebrow">HUGGING FACE HUB</div>
               <h2>GGUF-Modellsuche</h2>
               <p>Suche Modelle auf Hugging Face und prüfe verfügbare GGUF-Dateien. Dieser Schritt lädt noch keine Modelldateien herunter.</p>
               <form className="hf-search-form" onSubmit={searchHuggingFaceModels}>
@@ -1802,9 +2060,7 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
       case "Settings":
         return (
           <div className="settings-page">
-            <div className="eyebrow">CONFIGURATION</div>
-            <h1>System <span>Settings</span></h1>
-            <p>Provider-Zugriff bleibt lokal verwaltet.</p>
+            <h1>Einstellungen</h1>
             {providerSettingsError && <p className="chat-error" role="alert">{providerSettingsError}</p>}
             {providerSettingsNotice && <p className="chat-success" role="status">{providerSettingsNotice}</p>}
             <section className="settings-card system-panel-settings">
@@ -1877,15 +2133,28 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
               </form>
               <p className="provider-key-privacy">Der Schlüssel wird ausschließlich im Electron-Hauptprozess mit safeStorage verschlüsselt. OpenRouter-Anfragen verwenden ihn im Authorization-Header; er wird nicht an den Renderer zurückgegeben. {openrouterKeyStatus.encryptionAvailable ? "Verschlüsselung verfügbar." : "Verschlüsselung derzeit nicht verfügbar."}</p>
               {openrouterKeyStatus.configured && <button className="provider-key-remove" onClick={removeOpenrouterApiKey}>Gespeicherten Schlüssel entfernen</button>}
-              <button className="provider-key-link" onClick={() => void window.unfeal.app.openExternal("https://aistudio.google.com/app/apikey")}>Google AI Studio öffnen</button>
             </section>
           </div>
         );
 
-      case "Knowledge":
+      case "Knowledge": {
+        const isNotes = knowledgeType === "document";
+        const visibleItems = isNotes && noteFilter ? knowledgeItems.filter((item) => item.category === noteFilter) : knowledgeItems;
+        const noteCategories = [...new Set(knowledgeItems.map((item) => item.category))].sort((a, b) => a.localeCompare(b));
+        const wikiEdges: KnowledgeRelation[] = graphNotes.flatMap((source) =>
+          (indexForGraph.outgoing.get(source.id) || []).map((target) => ({
+            id: `wiki:${source.id}:${target.id}`,
+            source_type: "document", source_id: source.id, source_title: source.title,
+            target_type: "document", target_id: target.id, target_title: target.title,
+            relation_type: "Wiki-Link", created_at: source.created_at
+          }))
+        );
+        // Legacy chat summaries carry a chat: source. Keep personal entries and individual chat points.
+        const graphItems = relationItems.filter((item) => !item.source?.startsWith("chat:"));
+        const graphIds = new Set(graphItems.map((item) => item.id));
+        const graphEdges = [...relations, ...wikiEdges].filter((edge) => graphIds.has(edge.source_id) && graphIds.has(edge.target_id));
         return (
           <div className="knowledge-page">
-            <div className="eyebrow">LOCAL-FIRST / PRIVATE</div>
             <h1>UNFEAL <span>Knowledge</span></h1>
             <p>Lokale Erinnerungen und Markdown-Inhalte verwalten.</p>
             <form className="knowledge-search" onSubmit={searchKnowledge}>
@@ -1909,15 +2178,22 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
             )}
             <div className="knowledge-tabs">
               <button className={knowledgeType === "memory" ? "selected" : ""} onClick={() => { resetKnowledgeForm(); setKnowledgeType("memory"); }}>Memories</button>
-              <button className={knowledgeType === "document" ? "selected" : ""} onClick={() => { resetKnowledgeForm(); setKnowledgeType("document"); }}>Documents</button>
+              <button className={isNotes ? "selected" : ""} onClick={() => { resetKnowledgeForm(); setKnowledgeType("document"); }}>Notizen</button>
               <button className={knowledgeType === "relation" ? "selected" : ""} onClick={() => { resetKnowledgeForm(); setKnowledgeType("relation"); }}>Verbindungen</button>
               <button className={knowledgeType === "graph" ? "selected" : ""} onClick={() => { resetKnowledgeForm(); setKnowledgeType("graph"); }}>Graph</button>
               <button className={knowledgeType === "history" ? "selected" : ""} onClick={() => { resetKnowledgeForm(); setKnowledgeType("history"); }}>Verlauf</button>
               <button onClick={refreshKnowledge} disabled={loadingKnowledge}>↻ Aktualisieren</button>
-              {knowledgeType === "document" && <button onClick={importMarkdownDocuments}>Markdown importieren</button>}
+              {isNotes && <button onClick={importMarkdownDocuments}>Markdown importieren</button>}
               <button onClick={exportKnowledgeBackup}>Backup exportieren</button>
               <button onClick={restoreKnowledgeBackup}>Backup zusammenführen</button>
             </div>
+            {isNotes && (
+              <div className="knowledge-actions note-toolbar">
+                <button type="button" onClick={resetKnowledgeForm}>Neue Notiz</button>
+                <button type="button" onClick={openDailyNote} disabled={dailyLoading}>Heutige Notiz</button>
+                <button type="button" onClick={openVaultFolder}>Vault-Ordner öffnen</button>
+              </div>
+            )}
             {knowledgeType === "history" ? (
               <>
                 <section className="knowledge-outbox">
@@ -1944,10 +2220,16 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
             ) : knowledgeType === "graph" ? (
               <>
                 {loadingKnowledge ? <p>Knowledge Graph wird geladen …</p> : <KnowledgeGraph
-                  items={relationItems.map((item) => ({ ...item, graphType: item.category.startsWith("Memory ·") ? "memory" : "document" }))}
-                  relations={relations}
+                  items={graphItems.map((item) => ({
+                    ...item, graphType: item.category.startsWith("Memory ·") ? "memory" : "document"
+                  }))}
+                  relations={graphEdges}
                   onSelect={openGraphNode}
-                  onSelectRelation={openGraphRelation}
+                  onSelectRelation={(relation) => {
+                    if (!relation.id.startsWith("wiki:")) return openGraphRelation(relation);
+                    const source = graphNotes.find((item) => item.id === relation.source_id);
+                    if (source) openKnowledgeEditor({ ...source, category: source.category.slice("Document · ".length) }, "document", true);
+                  }}
                 />}
                 {knowledgeError && <p role="alert" className="knowledge-error">{knowledgeError}</p>}
               </>
@@ -1990,9 +2272,40 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
             ) : (
             <>
             <form className="knowledge-form" onSubmit={saveKnowledge}>
-              <input value={knowledgeTitle} onChange={(event) => setKnowledgeTitle(event.target.value)} placeholder="Titel" maxLength={200} required />
-              <input value={knowledgeCategory} onChange={(event) => setKnowledgeCategory(event.target.value)} placeholder="Kategorie (optional)" maxLength={80} />
-              <textarea value={knowledgeContent} onChange={(event) => setKnowledgeContent(event.target.value)} placeholder="Inhalt" maxLength={1000000} />
+              <input aria-label="Titel" value={knowledgeTitle} onChange={(event) => setKnowledgeTitle(event.target.value)} placeholder="Titel" maxLength={200} required />
+              <input aria-label="Kategorie" list="graph-knowledge-categories" value={knowledgeCategory} onChange={(event) => setKnowledgeCategory(event.target.value)} placeholder="Kategorie (optional)" maxLength={80} />
+              <datalist id="graph-knowledge-categories">
+                {graphKnowledgeCategories.map((category) => <option key={category} value={category} />)}
+              </datalist>
+              {isNotes && (
+                <div className="knowledge-actions note-toolbar">
+                  <button type="button" aria-pressed={!notePreview} onClick={() => setNotePreview(false)}>Bearbeiten</button>
+                  <button type="button" aria-pressed={notePreview} onClick={() => setNotePreview(true)}>Vorschau</button>
+                  {!notePreview && <select aria-label="Wiki-Link einfügen" value="" onChange={(event) => insertNoteLink(event.target.value)}>
+                    <option value="">Wiki-Link einfügen</option>
+                    {knowledgeItems.filter((item) => item.id !== editingKnowledgeId).map((item) => <option key={item.id} value={item.id}>{item.title} · {item.category}</option>)}
+                  </select>}
+                </div>
+              )}
+              {isNotes && notePreview ? (
+                <div className="note-preview">
+                  {knowledgeContent.trim() ? <ChatMessageContent text={knowledgeContent} onWikiLink={(value) => {
+                    const linked = noteLinks.resolve(value);
+                    const { label } = readWikiLink(value);
+                    return linked
+                      ? <button className="note-wiki-link" type="button" onClick={() => followNoteLink(linked)}>{label}</button>
+                      : <span className="note-wiki-missing" title="Ziel fehlt oder der Titel ist mehrdeutig">[[{value}]]</span>;
+                  }} /> : <p>Diese Notiz hat keinen Inhalt.</p>}
+                </div>
+              ) : <textarea ref={noteEditor} aria-label="Inhalt" value={knowledgeContent} onChange={(event) => setKnowledgeContent(event.target.value)} placeholder={isNotes ? "Markdown und [[Wiki-Links]]" : "Inhalt"} maxLength={1000000} />}
+              {isNotes && editingKnowledgeId && (
+                <div className="knowledge-actions note-toolbar">
+                  <span>Rückverweise</span>
+                  {noteLinks.incoming.get(editingKnowledgeId)?.length ? noteLinks.incoming.get(editingKnowledgeId)?.map((item) =>
+                    <button key={item.id} type="button" onClick={() => followNoteLink(item)}>{item.title}</button>
+                  ) : <small>Keine Rückverweise</small>}
+                </div>
+              )}
               <div className="knowledge-actions">
                 <button type="submit">{editingKnowledgeId ? "Änderungen speichern" : "＋ Eintrag erstellen"}</button>
                 {editingKnowledgeId && <button type="button" onClick={resetKnowledgeForm}>Abbrechen</button>}
@@ -2000,12 +2313,22 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
             </form>
             {knowledgeError && <p role="alert" className="knowledge-error">{knowledgeError}</p>}
             <div className="knowledge-list">
-              {loadingKnowledge ? <p>Knowledge wird geladen …</p> : knowledgeItems.length === 0 ? <p>Noch keine Einträge vorhanden.</p> : knowledgeItems.map((item) => (
+              {isNotes && knowledgeItems.length > 0 && <label className="note-toolbar note-filter">Kategorie
+                <select value={noteFilter} onChange={(event) => setNoteFilter(event.target.value)}>
+                  <option value="">Alle Kategorien</option>
+                  {noteCategories.map((category) => <option key={category} value={category}>{category}</option>)}
+                </select>
+              </label>}
+              {loadingKnowledge ? <p>Knowledge wird geladen …</p> : visibleItems.length === 0 ? <p>Keine Einträge vorhanden.</p> : visibleItems.map((item) => (
                 <article className="knowledge-item" key={item.id}>
-                  <div><span className="knowledge-category">{item.category}</span><h3>{item.title}</h3><p>{item.content || "Kein Inhalt"}</p><small>Aktualisiert: {new Date(item.updated_at).toLocaleString()}</small></div>
+                  <div><span className="knowledge-category">{item.category}</span><h3>{item.title}</h3><p>{isNotes && item.content.length > 240 ? `${item.content.slice(0, 240)}…` : item.content || "Kein Inhalt"}</p><small>Aktualisiert: {new Date(item.updated_at).toLocaleString()}</small></div>
                   <div className="knowledge-item-actions">
-                    {knowledgeType === "document" && <button onClick={() => exportMarkdownDocument(item)}>Markdown exportieren</button>}
-                    <button onClick={() => { setEditingKnowledgeId(item.id); setKnowledgeTitle(item.title); setKnowledgeContent(item.content); setKnowledgeCategory(item.category); }}>Bearbeiten</button>
+                    {isNotes && <>
+                      <button onClick={() => openKnowledgeEditor(item, "document", true)}>Lesen</button>
+                      <button className="note-chat-action" onClick={() => useNoteInChat(item)}>In Chat-Entwurf</button>
+                      <button onClick={() => exportMarkdownDocument(item)}>Markdown exportieren</button>
+                    </>}
+                    <button onClick={() => openKnowledgeEditor(item, isNotes ? "document" : "memory")}>Bearbeiten</button>
                     <button onClick={() => deleteKnowledge(item.id)}>Löschen</button>
                   </div>
                 </article>
@@ -2015,13 +2338,14 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
             )}
           </div>
         );
+      }
 
       default:
         return (
           <div className="desktop-overview">
             <DesktopClock />
             <section className="desktop-launcher" aria-labelledby="overview-heading">
-              <h1 id="overview-heading">Was möchtest du tun?</h1>
+              <h1 id="overview-heading">Neue Unterhaltung</h1>
               <div className="chat-box">
                 <textarea
                   value={message}
@@ -2029,12 +2353,7 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
                   aria-label="Nachricht vorbereiten"
                   placeholder="Nachricht an deine KI …"
                 />
-                <button type="button" onClick={() => setActivePage("AI Chat")} aria-label="Zum KI-Chat">↑</button>
-              </div>
-              <div className="quick-actions">
-                <button type="button" onClick={() => setActivePage("AI Chat")}>✧ KI-Chat</button>
-                <button type="button" onClick={() => setActivePage("Knowledge")}>◇ Knowledge</button>
-                <button type="button" onClick={() => setActivePage("Projects")}>▤ Projekte</button>
+                <button type="button" onClick={() => setActivePage("AI Chat")} className="overview-chat-button">Zum Chat</button>
               </div>
             </section>
           </div>
@@ -2043,53 +2362,62 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
   }
 
   return (
-    <main className={`app system-panel-${systemPanel}${activePage === "Overview" ? " app-overview" : ""}`}>
-      <SakuraBackground />
+    <main className={`app system-panel-${systemPanel}${activePage === "Overview" ? " app-overview" : ""}${sidebarCollapsed ? " sidebar-collapsed" : ""}`}>
+      <div className="app-blossoms" aria-hidden="true">
+        <span /><span /><span /><span /><span /><span /><span /><span />
+      </div>
       <aside className="sidebar">
         <div className="brand">
           <button type="button" className="brand-avatar" aria-label="App-Ansicht neu laden" title="App-Ansicht neu laden"
             disabled={chatLoading} onClick={() => window.location.reload()}>
             <img src={`${import.meta.env.BASE_URL}unfeal-icon.jpg`} alt="" width="38" height="38" />
           </button>
-          <div>UNFEAL<span> OS</span></div>
+          {!sidebarCollapsed && <div>UNFEAL<span> OS</span></div>}
+          <button type="button" className="sidebar-collapse" aria-expanded={!sidebarCollapsed}
+            aria-label={sidebarCollapsed ? "Seitenleiste ausklappen" : "Seitenleiste einklappen"}
+            title={sidebarCollapsed ? "Seitenleiste ausklappen" : "Seitenleiste einklappen"}
+            onClick={() => setSidebarCollapsed(!sidebarCollapsed)}>
+            <NavigationIcon path="M3 4h14v12H3z M8 4v12" />
+          </button>
         </div>
 
-        <button disabled={chatLoading} onClick={() => {
+        <button className="sidebar-new-chat" aria-label="Neuer Chat" title="Neuer Chat" disabled={chatLoading} onClick={() => {
           setMessage("");
           clearWorkspace();
           setChatId(null);
           setChatMessages([]);
+          setChatProgress([]);
+          setFreeModelsUnavailable(false);
+          setFactQuery("");
+          setFactQueryOpen(false);
           setChatError("");
           setActivePage("AI Chat");
         }}>
-          ＋ New Chat
+          <NavigationIcon path="M10 4v12 M4 10h12" />
+          {!sidebarCollapsed && "Neuer Chat"}
         </button>
 
-        <button type="button" disabled={chatLoading} onClick={() => void onLogout()}>Abmelden</button>
+        {!sidebarCollapsed && <p className="section-label">Arbeitsbereich</p>}
 
-        <p className="section-label">WORKSPACE</p>
-
-        <nav aria-label="Workspace">
+        <nav aria-label="Arbeitsbereich">
           {pages.map((page) => (
             <button
               type="button"
               key={page}
               className={`nav-item ${activePage === page ? "active" : ""}`}
               aria-current={activePage === page ? "page" : undefined}
+              aria-label={pageLabels[page]}
+              title={sidebarCollapsed ? pageLabels[page] : undefined}
               onClick={() => setActivePage(page)}
             >
-              <span aria-hidden="true">{page === "Overview" ? "◈" :
-                page === "AI Chat" ? "◉" :
-                page === "Projects" ? "▤" :
-                page === "Models" ? "⌘" :
-                page === "Knowledge" ? "◇" : "⚙"}</span>
-              {page}
+              <NavigationIcon path={pageIconPaths[page]} />
+              {!sidebarCollapsed && pageLabels[page]}
             </button>
           ))}
         </nav>
 
-        {chatSessions.length > 0 && <>
-          <p className="section-label sidebar-chat-label">RECENT CHATS</p>
+        {!sidebarCollapsed && chatSessions.length > 0 && <>
+          <p className="section-label sidebar-chat-label">Letzte Chats</p>
           <input
             className="sidebar-chat-search"
             type="search"
@@ -2114,33 +2442,37 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
           </div>
         </>}
 
+        <button className="sidebar-logout" type="button" aria-label="Abmelden" title="Abmelden"
+          disabled={chatLoading} onClick={() => void onLogout()}>
+          <NavigationIcon path="M9 4H4v12h5 M8 10h9m-3-3 3 3-3 3" />
+          {!sidebarCollapsed && "Abmelden"}
+        </button>
       </aside>
 
-      <section className="main">
-        <header>
-          <span>UNFEAL / {activePage.toUpperCase()}</span>
-          <span className="status">● LOCAL SYSTEM</span>
-        </header>
+      <section className="main" onPointerDown={startPageDrag} onPointerMove={movePageDrag}
+        onPointerUp={endPageDrag} onPointerCancel={cancelPageDrag} onLostPointerCapture={cancelPageDrag}>
+        {activePage === "Overview" && <header>{pageLabels[activePage]}</header>}
         {activePage === "Overview" && <UpdateNotice />}
-        {renderPage()}
+        <div key={activePage} ref={pageCanvas} className="page-canvas" data-direction={pageDirection}>
+          {renderPage()}
+        </div>
       </section>
 
       {systemPanel !== "hidden" && <aside className="right-panel" aria-label="Systemstatus">
-        <h3>SYSTEM STATUS</h3>
+        <h3>Systemstatus</h3>
         {systemCards.engine && <div className="status-card">
-          <span>KI-ANBIETER</span>
+          <span>KI-Anbieter</span>
           <strong>{chatProviderNames[chatProvider]}</strong>
-          <small>{chatProvider === "ollama" ? "LOKAL" : "CLOUD-API"}</small>
+          <small>{chatProvider === "ollama" ? "Lokal" : "Cloud-API"}</small>
         </div>}
         {systemCards.application && <div className="status-card">
-          <span>ANWENDUNG</span>
+          <span>Anwendung</span>
           <strong>UNFEAL OS</strong>
-          <small>{import.meta.env.DEV ? "ENTWICKLUNGSMODUS" : "PRODUKTIONSVERSION"}</small>
+          <small>{import.meta.env.DEV ? "Entwicklungsmodus" : "Produktionsversion"}</small>
         </div>}
         {systemCards.environment && <div className="status-card">
-          <span>UMGEBUNG</span>
-          <strong>WINDOWS</strong>
-          <small>DESKTOP CLIENT</small>
+          <span>Umgebung</span>
+          <strong>Windows</strong>
         </div>}
       </aside>}
     </main>

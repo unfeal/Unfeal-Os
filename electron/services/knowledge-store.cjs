@@ -1044,15 +1044,48 @@ function createKnowledgeStore(userDataPath) {
     }
   }
 
+  function listChatKnowledgePoints(chatId) {
+    return db.prepare("SELECT * FROM memories WHERE source = ? AND deleted_at IS NULL ORDER BY updated_at DESC, id").all(`chat-point:${chatId}`);
+  }
+
+  function saveChatKnowledgePoints(chatId, points) {
+    const source = `chat-point:${chatId}`;
+    return db.transaction(() => {
+      const key = ({ title }) => title.normalize("NFC").toLowerCase();
+      const existing = new Map(listChatKnowledgePoints(chatId).map((point) => [key(point), point]));
+      let changed = false;
+      for (const point of points) {
+        const previous = existing.get(key(point));
+        if (previous?.content === point.content && previous.category === point.category) continue;
+        const saved = previous ? update("memory", previous.id, point) : create("memory", { ...point, source });
+        existing.set(key(saved), saved);
+        changed = true;
+      }
+      return changed;
+    })();
+  }
+
   return {
     listMemories: () => list("memory"), createMemory: (input) => create("memory", input),
     updateMemory: (id, input) => update("memory", id, input), deleteMemory: (id) => remove("memory", id),
     listDocuments: () => list("document"), createDocument: (input) => create("document", input),
+    getDocument: (id) => db.prepare("SELECT * FROM documents WHERE id = ? AND deleted_at IS NULL").get(id),
     updateDocument: (id, input) => update("document", id, input), deleteDocument: (id) => remove("document", id),
     listRelations, createRelation, updateRelation, deleteRelation,
     search, syncMarkdownVault, listHistory, listPendingSync, exportBackup, inspectBackup, restoreBackup,
+    getVaultDirectory: () => vaultRoot,
+    openDailyNote: (date) => {
+      if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("Invalid note date.");
+      const existing = db.prepare("SELECT * FROM documents WHERE title = ? AND category = 'Journal' AND deleted_at IS NULL ORDER BY created_at LIMIT 1").get(date);
+      return existing || create("document", {
+        title: date,
+        category: "Journal",
+        content: "## Prioritäten\n\n- \n\n## Notizen\n\n## Nächste Schritte\n\n- "
+      });
+    },
     listChats, searchChats, getChat, saveChatTurn, deleteChat, renameChat,
-    findChatMemory: (chatId) => db.prepare("SELECT * FROM memories WHERE source = ? AND deleted_at IS NULL").get(`chat:${chatId}`),
+    listChatKnowledgePoints,
+    saveChatKnowledgePoints,
     getSchemaVersion: () => migrations.length,
     close: () => db.close()
   };

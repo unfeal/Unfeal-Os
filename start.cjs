@@ -1,7 +1,9 @@
 const path = require("path");
 const { spawn } = require("child_process");
+const { getElectronPath } = require("./electron/launch.cjs");
 
 async function start() {
+  const electronPath = await getElectronPath();
   const { createServer } = await import("vite");
   const viteServer = await createServer({
     configFile: path.join(__dirname, "vite.config.ts"),
@@ -20,7 +22,6 @@ async function start() {
   }
 
   const devServerUrl = `http://127.0.0.1:${address.port}`;
-  const electronPath = require("electron");
   const app = spawn(electronPath, [__dirname], {
     cwd: __dirname,
     env: { ...process.env, VITE_DEV_SERVER_URL: devServerUrl },
