@@ -12,8 +12,9 @@ type Recognition = {
   abort(): void;
 };
 
-export default function JarvisPanel({ busy, progress, reply, onDictation, rounds, agentCount, multiAgent, onRoundsChange, planningCalls }: {
+export default function JarvisPanel({ busy, chatFailed, progress, reply, onDictation, rounds, agentCount, multiAgent, onRoundsChange, planningCalls }: {
   busy: boolean;
+  chatFailed: boolean;
   rounds: number;
   agentCount: number;
   planningCalls: number;
@@ -96,7 +97,7 @@ export default function JarvisPanel({ busy, progress, reply, onDictation, rounds
       <div className="jarvis-core">
         <strong>JARVIS</strong>
         <span role="status">{listening ? "Hört zu" : speaking ? "Spricht" : busy ? "Bearbeitet Auftrag" : "Bereit"}</span>
-        <JarvisPet activity={listening ? "listening" : speaking ? "speaking" : busy ? "thinking" : "idle"} />
+        <JarvisPet activity={listening ? "listening" : speaking ? "speaking" : busy ? "thinking" : chatFailed ? "failed" : "idle"} />
         <div className="jarvis-controls">
           <button type="button" onClick={dictate} disabled={busy || speaking}>{listening ? "Diktat beenden" : "Diktieren"}</button>
           <button type="button" onClick={speak} disabled={!window.speechSynthesis || !reply || busy || listening}>{speaking ? "Vorlesen stoppen" : "Antwort vorlesen"}</button>
