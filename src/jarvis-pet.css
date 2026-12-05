@@ -1,0 +1,39 @@
+.jarvis-pet {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+}
+
+.jarvis-core .jarvis-pet-greet {
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  min-width: 100px;
+  background: #101b18;
+  border-color: #37594d;
+  color: #e2f6ec;
+}
+
+.jarvis-core .jarvis-pet-greet:hover { border-color: #a7e4c6; }
+.jarvis-core .jarvis-pet-greet:focus-visible { outline: 2px solid #a7e4c6; outline-offset: 3px; }
+
+.jarvis-pet-sprite {
+  display: block;
+  width: 84px;
+  height: 91px;
+  background-repeat: no-repeat;
+  animation: jarvis-pet-frames var(--pet-duration) steps(var(--pet-frames), jump-none) infinite;
+}
+
+.jarvis-pet-setting { display: flex; align-items: center; gap: 6px; font-size: .82rem; }
+.jarvis-pet-setting input { margin: 0; accent-color: #a7e4c6; }
+.jarvis-pet-greeting { min-height: 1em; color: #a7e4c6; font-size: .8rem; }
+
+@keyframes jarvis-pet-frames {
+  from { background-position-x: 0; }
+  to { background-position-x: var(--pet-last-frame); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jarvis-pet-sprite { animation: none; }
+}
