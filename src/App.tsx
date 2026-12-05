@@ -1839,6 +1839,7 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
             </div>
             {jarvisMode && <JarvisPanel
               busy={chatLoading}
+              chatFailed={Boolean(chatError)}
               progress={chatProgress}
               rounds={autoTeamActive?.rounds ?? agentRounds}
               agentCount={autoTeamActive?.count ?? agentCount}

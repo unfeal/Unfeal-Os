@@ -1,6 +1,6 @@
 {
   "name": "unfeal-os",
-  "version": "1.0.31",
+  "version": "1.0.32",
   "description": "UNFEAL OS - Local AI Desktop Environment",
   "main": "electron/main.cjs",
   "type": "commonjs",

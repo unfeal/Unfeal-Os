@@ -22,9 +22,12 @@
   width: 84px;
   height: 91px;
   background-repeat: no-repeat;
-  animation: jarvis-pet-frames var(--pet-duration) steps(var(--pet-frames), jump-none) infinite;
+  background-position: var(--pet-look-frame, 0%) var(--pet-row);
+  animation: jarvis-pet-frames var(--pet-duration) steps(var(--pet-frames), jump-none) var(--pet-loops) both;
 }
 
+.jarvis-pet-sprite[data-activity="look"] { animation: none; }
+.jarvis-pet-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; }
 .jarvis-pet-setting { display: flex; align-items: center; gap: 6px; font-size: .82rem; }
 .jarvis-pet-setting input { margin: 0; accent-color: #a7e4c6; }
 .jarvis-pet-greeting { min-height: 1em; color: #a7e4c6; font-size: .8rem; }
@@ -36,4 +39,5 @@
 
 @media (prefers-reduced-motion: reduce) {
   .jarvis-pet-sprite { animation: none; }
+  .jarvis-pet-sprite[data-activity="look"] { background-position: 0 0; }
 }
