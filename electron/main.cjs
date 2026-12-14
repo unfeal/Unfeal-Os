@@ -10,6 +10,7 @@ const { createKnowledgeStore } = require("./services/knowledge-store.cjs");
 const { parseKnowledgePoints } = require("./services/chat-knowledge.cjs");
 const { createSecretStore } = require("./services/secret-store.cjs");
 const { createBackgroundJarvis } = require("./services/background-jarvis.cjs");
+const { createCliAgent } = require("./services/cli-agent.cjs");
 const huggingFace = require("./services/huggingface.cjs");
 
 let mainWindow;
@@ -312,6 +313,63 @@ let launchApprovalPending = false;
 let selectedCliHarness;
 let cliHarnessRunning = false;
 let cliSession = 0;
+const cliAgents = { codex: createCliAgent("codex"), claude: createCliAgent("claude") };
+for (const [provider, agent] of Object.entries(cliAgents)) {
+  const label = provider === "claude" ? "Claude Code" : "Codex CLI";
+  registerKnowledgeHandler(`${provider}:snapshot`, agent.snapshot);
+  registerKnowledgeHandler(`${provider}:check-auth`, agent.checkAuth);
+  if (provider === "claude") registerKnowledgeHandler("claude:auth-mode", agent.setAuthMode);
+  registerKnowledgeHandler(`${provider}:choose`, async kind => {
+    if (kind !== "executable" && kind !== "folder") throw new Error("Ungültige Auswahl.");
+    const session = cliSession;
+    const executable = kind === "executable";
+    const defaultPath = executable && provider === "claude" && process.platform === "win32"
+      ? [
+          path.join(app.getPath("home"), ".local", "bin", "claude.exe"),
+          path.join(app.getPath("appData"), "npm", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
+        ].find(candidate => fs.existsSync(candidate))
+      : undefined;
+    const selection = await dialog.showOpenDialog(mainWindow, {
+      title: executable ? `${label} auswählen` : "Projektordner auswählen",
+      properties: [executable ? "openFile" : "openDirectory"],
+      ...(defaultPath ? { defaultPath } : {}),
+      ...(executable && process.platform === "win32" ? { filters: [{ name: label, extensions: ["exe"] }] } : {})
+    });
+    if (selection.canceled || !selection.filePaths[0]) return agent.snapshot();
+    const selected = await fs.promises.realpath(selection.filePaths[0]);
+    if (session !== cliSession || !account?.user) throw new Error("Die Sitzung ist abgelaufen.");
+    if (!executable) return agent.setFolder(selected);
+    const name = path.basename(selected).toLowerCase();
+    if (process.platform === "win32" ? name !== `${provider}.exe` : name !== provider) {
+      throw new Error(`Wähle die installierte ${label} als Programmdatei.`);
+    }
+    return agent.setExecutable(selected);
+  });
+  registerKnowledgeHandler(`${provider}:start`, async (prompt, write) => {
+    const session = cliSession;
+    const { executable, folder, authMode, run } = agent.snapshot();
+    if (provider === "codex" && write === true && executable && folder && run?.status !== "running" && run?.status !== "stopping") {
+      const result = await dialog.showMessageBox(mainWindow, {
+        type: "question", title: "Codex-Dateizugriff",
+        message: "Codex darf für diesen Auftrag Projektdateien bearbeiten.",
+        detail: folder, buttons: ["Abbrechen", "Bearbeitung erlauben"], defaultId: 0, cancelId: 0, noLink: true
+      });
+      if (session !== cliSession || !account?.user) throw new Error("Die Sitzung ist abgelaufen.");
+      const current = agent.snapshot();
+      if (result.response !== 1) return current;
+      if (current.folder !== folder || current.executable !== executable) throw new Error("Die Auswahl wurde geändert.");
+    }
+    const apiKey = provider === "claude" && authMode === "api" ? await secretStore.getSecret("anthropic") : undefined;
+    if (session !== cliSession || !account?.user) throw new Error("Die Sitzung ist abgelaufen.");
+    const current = agent.snapshot();
+    if (current.folder !== folder || current.executable !== executable || current.authMode !== authMode) {
+      throw new Error("Die Auswahl wurde geändert.");
+    }
+    return agent.start(prompt, write, apiKey);
+  });
+  registerKnowledgeHandler(`${provider}:stop`, agent.stop);
+}
+
 async function approveLaunch(key, label, remember = true) {
   const user = account?.user;
   if (!user) return false;
@@ -565,6 +623,7 @@ ipcMain.on("providers:chat:stream:start", (event, payload) => {
             agentIds: request.agentIds,
             agentProviders: request.agentProviders,
             agentModels: request.agentModels,
+            agentReports: request.agentReports,
             knowledgeContext,
             factReference: factCheck?.reference,
             agentRounds: request.agentRounds,
@@ -742,6 +801,7 @@ function clearAccountActions() {
   approvedLaunches.clear();
   for (const controller of activeChatStreams.values()) controller.abort();
   selectedCliHarness = undefined;
+  for (const agent of Object.values(cliAgents)) agent.reset();
   cliSession++;
 }
 ipcMain.handle("account:logout", (event) => {
@@ -757,6 +817,9 @@ if (app.requestSingleInstanceLock()) {
     );
     knowledgeStore = createKnowledgeStore(app.getPath("userData"));
     secretStore = createSecretStore(safeStorage, app.getPath("userData"));
+    for (const [provider, agent] of Object.entries(cliAgents)) {
+      agent.loadSettings(path.join(app.getPath("userData"), `${provider}-cli.json`));
+    }
     const ollama = providerManager.getProvider("ollama");
     backgroundJarvis = createBackgroundJarvis({
       file: path.join(app.getPath("userData"), "background-jarvis.json"),
@@ -777,6 +840,7 @@ if (app.requestSingleInstanceLock()) {
 }
 
 app.on("before-quit", () => {
+  for (const agent of Object.values(cliAgents)) agent.stop();
   backgroundJarvis?.stop();
   if (knowledgeStore) knowledgeStore.close();
 });

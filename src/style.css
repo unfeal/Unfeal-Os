@@ -367,6 +367,7 @@ h1 span { color: #b9d0c8; }
 .jarvis-cli form, .jarvis-cli label { display: grid; gap: 6px; }
 .jarvis-cli form, .jarvis-cli [role="status"]:not(:empty) { margin-top: 8px; }
 .jarvis-cli code { overflow-wrap: anywhere; }
+.jarvis-agent-report { max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .jarvis-cli textarea, .jarvis-cli pre {
   max-width: 100%;
   padding: 8px;

@@ -1,7 +1,8 @@
 import WindowsAppLauncher from "./WindowsAppLauncher";
-import JarvisCliAnything from "./JarvisCliAnything";
 import JarvisPet from "./JarvisPet";
-import { useEffect, useRef, useState } from "react";
+import JarvisCliAnything from "./JarvisCliAnything";
+import JarvisCliAgent, { type CliAgentReport } from "./JarvisCliAgent";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 type Recognition = {
   lang: string;
@@ -12,7 +13,7 @@ type Recognition = {
   abort(): void;
 };
 
-export default function JarvisPanel({ busy, chatFailed, progress, reply, onDictation, rounds, agentCount, multiAgent, onRoundsChange, planningCalls }: {
+export default function JarvisPanel({ busy, chatFailed, progress, reply, onDictation, rounds, agentCount, multiAgent, onRoundsChange, planningCalls, teamControls, onAgentReport }: {
   busy: boolean;
   chatFailed: boolean;
   rounds: number;
@@ -23,6 +24,8 @@ export default function JarvisPanel({ busy, chatFailed, progress, reply, onDicta
   progress: string[];
   reply: string;
   onDictation: (text: string) => void;
+  teamControls: ReactNode;
+  onAgentReport: (report: CliAgentReport) => void;
 }) {
   const [listening, setListening] = useState(false);
   const [speaking, setSpeaking] = useState(false);
@@ -106,6 +109,7 @@ export default function JarvisPanel({ busy, chatFailed, progress, reply, onDicta
         <small>Das Diktat nutzt den Sprachdienst der Laufzeit. Prüfe den Text vor dem Senden.</small>
       </div>
       <div className="jarvis-workbench">
+        {teamControls}
         <section aria-label="PC-Steuerung">
           <h2>PC-Steuerung</h2>
           <WindowsAppLauncher />
@@ -121,6 +125,8 @@ export default function JarvisPanel({ busy, chatFailed, progress, reply, onDicta
             )}
           </div>
         </section>
+        <JarvisCliAgent provider="codex" onReport={busy ? undefined : onAgentReport} />
+        <JarvisCliAgent provider="claude" onReport={busy ? undefined : onAgentReport} />
         <JarvisCliAnything />
         <section aria-label="Agentenaktivität">
           <h2>Agentenaktivität</h2>
