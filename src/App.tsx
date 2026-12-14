@@ -2,6 +2,8 @@ import SystemMonitor, { type GraphicsSample, type StorageSample, type SystemSamp
 import ModelAdvisor, { type Hardware } from "./ModelAdvisor";
 import UpdateNotice, { type UpdateStatus } from "./UpdateNotice";
 import JarvisPanel from "./JarvisPanel";
+import type { CliAgentApi, CliAgentReport, CliAgentSnapshot, CliAuthMode } from "./JarvisCliAgent";
+import CliAgentSettings from "./CliAgentSettings";
 import BackgroundJarvis, { type BackgroundJarvisApi } from "./BackgroundJarvis";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent, ReactNode } from "react";
@@ -408,6 +410,8 @@ declare global {
         chooseCliHarness: () => Promise<string | null>;
         runCliHarness: (args: string[]) => Promise<{ exitCode: number; stdout: string; stderr: string } | null>;
       };
+      codex: CliAgentApi;
+      claude: CliAgentApi & { setAuthMode: (mode: CliAuthMode) => Promise<CliAgentSnapshot> };
       system: {
         metrics: () => Promise<SystemSample>;
         temperature: () => Promise<number | null>;
@@ -441,7 +445,7 @@ declare global {
           save: (providerId: RemoteChatProvider, apiKey: string) => Promise<boolean>;
           remove: (providerId: RemoteChatProvider) => Promise<boolean>;
         };
-        streamChat: (request: { provider: ChatProvider; model: string; messages: ChatMessage[]; workspaceFiles?: Array<{ name: string; content: string }>; multiAgent?: boolean; autoTeam?: AutoTeamSettings; agentIds?: AgentRoleId[]; agentProviders?: AgentProviderSelections; agentModels?: AgentModelSelections; includeKnowledge?: boolean; agentRounds?: number; maxCalls?: number; factQuery?: string }, onChunk: (delta: string) => void, onProgress?: (status: string) => void) => Promise<{ cancelled?: boolean; freeModelsUnavailable?: boolean }>;
+        streamChat: (request: { provider: ChatProvider; model: string; messages: ChatMessage[]; workspaceFiles?: Array<{ name: string; content: string }>; multiAgent?: boolean; autoTeam?: AutoTeamSettings; agentIds?: AgentRoleId[]; agentProviders?: AgentProviderSelections; agentModels?: AgentModelSelections; agentReports?: CliAgentReport[]; includeKnowledge?: boolean; agentRounds?: number; maxCalls?: number; factQuery?: string }, onChunk: (delta: string) => void, onProgress?: (status: string) => void) => Promise<{ cancelled?: boolean; freeModelsUnavailable?: boolean }>;
         cancelChat: () => void;
       };
       chats: {
@@ -570,6 +574,7 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
   const [agentRoleIds, setAgentRoleIds] = useState<AgentRoleId[]>(["researcher", "developer", "security"]);
   const [agentProviderSelections, setAgentProviderSelections] = useState<AgentProviderSelections>({});
   const [agentModelSelections, setAgentModelSelections] = useState<AgentModelSelections>({});
+  const [teamReports, setTeamReports] = useState<CliAgentReport[]>([]);
   const [includeKnowledge, setIncludeKnowledge] = useState(false);
   const [systemPanel, setSystemPanel] = useState(() => {
     const saved = localStorage.getItem("unfeal-system-panel");
@@ -1300,6 +1305,7 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
   }
 
   function clearWorkspace() {
+    setTeamReports([]);
     setWorkspaceRoot("");
     setWorkspaceFiles([]);
     setWorkspaceError("");
@@ -1440,6 +1446,7 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
     const requestModel = paidRetryModel || chatModel;
     const requestTeam = paidRetryModel ? null : autoTeamActive;
     const requestMultiAgent = !paidRetryModel && multiAgentMode;
+    const agentReports = jarvisMode && requestMultiAgent && !requestTeam ? teamReports : [];
     const query = factQuery.trim();
     if (requestTeam && (requestTeam.ceiling < 0 || requestTeam.ceiling > 1000)) {
       setChatError("Gib ein Output-Preislimit zwischen 0 und 1.000 Dollar ein.");
@@ -1475,6 +1482,7 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
     setFreeModelsUnavailable(false);
     setChatProgress([]);
     setChatLoading(true);
+    if (agentReports.length) setTeamReports([]);
     try {
       const history = [...chatMessages, userMessage].slice(-50);
       let reply = "";
@@ -1494,7 +1502,10 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
           includeKnowledge,
           ...(query ? { factQuery: query } : {}),
           ...(!multiAgentMode && workspaceFiles.length ? { workspaceFiles } : {}),
-          ...(requestTeam ? { multiAgent: true, autoTeam: requestTeam } : requestMultiAgent ? { multiAgent: true, agentIds: agentRoleIds, agentProviders: outgoingAgentProviders, agentModels: outgoingAgentModels, agentRounds, maxCalls: maxAgentCalls } : {})
+          ...(requestTeam ? { multiAgent: true, autoTeam: requestTeam } : requestMultiAgent ? {
+            multiAgent: true, agentIds: agentRoleIds, agentProviders: outgoingAgentProviders, agentModels: outgoingAgentModels,
+            agentRounds, maxCalls: maxAgentCalls, ...(agentReports.length ? { agentReports } : {})
+          } : {})
         }, updateAssistant, (status) => setChatProgress((current) => [...current.slice(-4), status]));
         if (streamResult.freeModelsUnavailable) {
           setChatMessages((current) => current.slice(0, -2));
@@ -1638,6 +1649,72 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
   const chatDataProvider = autoTeamActive ? "OpenRouter API" : (multiAgentMode ? agentProviders : [chatProvider])
     .map((provider) => provider === "ollama" ? "Ollama lokal" : `${chatProviderNames[provider]} API`).join(" + ");
 
+  function enableJarvisTeam() {
+    setAutoTeam(null);
+    setMultiAgentMode(true);
+  }
+
+  function renderManualTeam() {
+    return <><fieldset className="agent-role-picker" disabled={chatLoading}><legend>AGENTEN</legend>{agentRoles.map((agent) => {
+      const selected = agentRoleIds.includes(agent.id);
+      const selectedProvider = agentProviderFor(agent.id);
+      const selectedModel = agentModelFor(agent.id);
+      const modelOptions = modelsForProvider(selectedProvider);
+      const modelLoading = selectedProvider === chatProvider ? loadingModels : agentModelLoading[selectedProvider];
+      const modelError = selectedProvider === chatProvider ? modelsError : agentModelErrors[selectedProvider];
+      return <div className="agent-role-config" key={agent.id}>
+        <label><input type="checkbox" checked={selected} onChange={(event) => toggleAgentRole(agent.id, event.target.checked)} disabled={!selected && (agentRoleIds.length >= 4 || (agentRoleIds.length + 1) * agentRounds + 1 > maxAgentCalls)} />{agent.label}</label>
+        {selected && <select className="agent-provider-select" aria-label={`${agent.label} Anbieter`} value={agentProviderSelections[agent.id] ?? "manager"} onChange={(event) => {
+          const provider = event.target.value as ChatProvider | "manager";
+          setAgentProviderSelections((current) => {
+            const next = { ...current };
+            if (provider === "manager") delete next[agent.id];
+            else next[agent.id] = provider;
+            return next;
+          });
+          setAgentModelSelections((current) => { const next = { ...current }; delete next[agent.id]; return next; });
+          if (provider !== "manager") void loadAgentModels(provider);
+        }} disabled={chatLoading}>
+          <option value="manager">Wie Zusammenfassung ({chatProviderNames[chatProvider]})</option>
+          <option value="ollama">Ollama · lokal</option><option value="anthropic">Claude</option><option value="openai">OpenAI</option><option value="gemini">Gemini</option><option value="openrouter">OpenRouter</option>
+        </select>}
+        {selected && <select className="agent-model-select" aria-label={`${agent.label} Modell`} value={modelOptions.some(({ id }) => id === selectedModel) ? selectedModel : ""} onChange={(event) => setAgentModelSelections((current) => {
+          const next = { ...current };
+          if (event.target.value === (selectedProvider === chatProvider ? chatModel : modelOptions[0]?.id)) delete next[agent.id];
+          else next[agent.id] = event.target.value;
+          return next;
+        })} disabled={chatLoading || modelLoading || modelOptions.length === 0}>
+          <option value="" disabled>{modelLoading ? "Modelle laden …" : modelOptions.length ? "Modell auswählen" : "Kein Modell verfügbar"}</option>
+          {modelOptions.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
+        </select>}
+        {selected && modelError && <small className="agent-model-error">{modelError}</small>}
+      </div>;
+    })}</fieldset>
+    <label className="agent-mode-toggle">
+      <input type="checkbox" checked={includeKnowledge} onChange={(event) => setIncludeKnowledge(event.target.checked)} disabled={chatLoading} />
+      Wissensauszüge verwenden
+    </label>
+    {includeKnowledge && <small className="knowledge-sharing-note">
+      {agentProviders.some((provider) => provider !== "ollama")
+        ? `Relevante Auszüge werden an ${agentProviders.filter((provider) => provider !== "ollama").map((provider) => chatProviderNames[provider]).join(", ")} gesendet.`
+        : "Relevante Auszüge bleiben lokal bei Ollama."}
+    </small>}
+    <div className="chat-agent-limits">
+      <label>Runden
+        <select value={agentRounds} onChange={(event) => setAgentRounds(Number(event.target.value))} disabled={chatLoading}>
+          {[1, 2, 3].map((rounds) => <option key={rounds} value={rounds} disabled={rounds > 1 && agentCount * rounds + 1 > maxAgentCalls}>{rounds}</option>)}
+        </select>
+      </label>
+      <label>Maximale Aufrufe
+        <select value={maxAgentCalls} onChange={(event) => updateMaxAgentCalls(Number(event.target.value))} disabled={chatLoading}>
+          {Array.from({ length: 11 }, (_, index) => index + 3).map((value) => <option key={value} value={value}>{value}</option>)}
+        </select>
+      </label>
+      <small className="agent-call-count">{agentCount * agentRounds + 1}/{maxAgentCalls} Aufrufe</small>
+    </div>
+    </>;
+  }
+
   function renderPage() {
     switch (activePage) {
       case "AI Chat":
@@ -1646,7 +1723,13 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
             <div className="chat-heading">
               <div><h1>KI-Chat</h1></div>
               <div className="chat-model-picker" role="group" aria-label="Modell und Chat-Werkzeuge">
-                <select aria-label="KI-Anbieter" id="chat-provider" value={chatProvider} onChange={(event) => { setChatModel(""); setAgentProviderSelections({}); setAgentModelSelections({}); setChatProvider(event.target.value as ChatProvider); }} disabled={chatLoading}>
+                <select aria-label="KI-Anbieter" id="chat-provider" value={chatProvider} onChange={(event) => {
+                  setChatModel("");
+                  setAgentModelSelections((current) => Object.fromEntries(
+                    Object.entries(current).filter(([id]) => agentProviderSelections[id as AgentRoleId])
+                  ));
+                  setChatProvider(event.target.value as ChatProvider);
+                }} disabled={chatLoading}>
                   <option value="ollama">Ollama · lokal</option>
                   <option value="anthropic">Claude · API</option>
                   <option value="openai">OpenAI · API</option>
@@ -1677,62 +1760,7 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
                     onChange={(event) => setAutoTeam(event.target.checked ? defaultAutoTeam : null)} />
                   Auto-Team mit OpenRouter
                 </label>}
-                {multiAgentMode && !autoTeamActive && <><fieldset className="agent-role-picker" disabled={chatLoading}><legend>AGENTEN</legend>{agentRoles.map((agent) => {
-                  const selected = agentRoleIds.includes(agent.id);
-                  const selectedProvider = agentProviderFor(agent.id);
-                  const selectedModel = agentModelFor(agent.id);
-                  const modelOptions = modelsForProvider(selectedProvider);
-                  const modelLoading = selectedProvider === chatProvider ? loadingModels : agentModelLoading[selectedProvider];
-                  const modelError = selectedProvider === chatProvider ? modelsError : agentModelErrors[selectedProvider];
-                  return <div className="agent-role-config" key={agent.id}>
-                    <label><input type="checkbox" checked={selected} onChange={(event) => toggleAgentRole(agent.id, event.target.checked)} disabled={!selected && (agentRoleIds.length >= 4 || (agentRoleIds.length + 1) * agentRounds + 1 > maxAgentCalls)} />{agent.label}</label>
-                    {selected && <select className="agent-provider-select" aria-label={`${agent.label} Provider`} value={selectedProvider} onChange={(event) => {
-                      const provider = event.target.value as ChatProvider;
-                      setAgentProviderSelections((current) => {
-                        const next = { ...current };
-                        if (provider === chatProvider) delete next[agent.id];
-                        else next[agent.id] = provider;
-                        return next;
-                      });
-                      setAgentModelSelections((current) => { const next = { ...current }; delete next[agent.id]; return next; });
-                      void loadAgentModels(provider);
-                    }} disabled={chatLoading}>
-                      <option value="ollama">Ollama · lokal</option><option value="anthropic">Claude</option><option value="openai">OpenAI</option><option value="gemini">Gemini</option><option value="openrouter">OpenRouter</option>
-                    </select>}
-                    {selected && <select className="agent-model-select" aria-label={`${agent.label} Modell`} value={selectedModel} onChange={(event) => setAgentModelSelections((current) => {
-                      const next = { ...current };
-                      if (event.target.value === (selectedProvider === chatProvider ? chatModel : modelOptions[0]?.id)) delete next[agent.id];
-                      else next[agent.id] = event.target.value;
-                      return next;
-                    })} disabled={chatLoading || modelLoading || modelOptions.length === 0}>
-                      {modelOptions.length === 0 ? <option value="">{modelLoading ? "Modelle laden …" : "Kein Modell verfügbar"}</option> : modelOptions.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
-                    </select>}
-                    {selected && modelError && <small className="agent-model-error">{modelError}</small>}
-                  </div>;
-                })}</fieldset>
-                <label className="agent-mode-toggle">
-                  <input type="checkbox" checked={includeKnowledge} onChange={(event) => setIncludeKnowledge(event.target.checked)} disabled={chatLoading} />
-                  Wissensauszüge verwenden
-                </label>
-                {includeKnowledge && <small className="knowledge-sharing-note">
-                  {agentProviders.some((provider) => provider !== "ollama")
-                    ? `Relevante Auszüge werden an ${agentProviders.filter((provider) => provider !== "ollama").map((provider) => chatProviderNames[provider]).join(", ")} gesendet.`
-                    : "Relevante Auszüge bleiben lokal bei Ollama."}
-                </small>}
-                <div className="chat-agent-limits">
-                  <label>Runden
-                    <select value={agentRounds} onChange={(event) => setAgentRounds(Number(event.target.value))} disabled={chatLoading}>
-                      {[1, 2, 3].map((rounds) => <option key={rounds} value={rounds} disabled={rounds > 1 && agentCount * rounds + 1 > maxAgentCalls}>{rounds}</option>)}
-                    </select>
-                  </label>
-                  <label>Maximale Aufrufe
-                    <select value={maxAgentCalls} onChange={(event) => updateMaxAgentCalls(Number(event.target.value))} disabled={chatLoading}>
-                      {Array.from({ length: 11 }, (_, index) => index + 3).map((value) => <option key={value} value={value}>{value}</option>)}
-                    </select>
-                  </label>
-                  <small className="agent-call-count">{agentCount * agentRounds + 1}/{maxAgentCalls} Aufrufe</small>
-                </div>
-                </>}
+                {!jarvisMode && multiAgentMode && !autoTeamActive && renderManualTeam()}
             {autoTeamActive && <fieldset className="agent-role-picker auto-team-settings" disabled={chatLoading}>
               <legend>JARVIS-Team · OpenRouter</legend>
               <label>Agenten <select value={autoTeamActive.count} onChange={(event) => setAutoTeam({ ...autoTeamActive, count: Number(event.target.value) })}>
@@ -1845,6 +1873,23 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
               agentCount={autoTeamActive?.count ?? agentCount}
               planningCalls={autoTeamActive ? 1 : 0}
               multiAgent={multiAgentMode}
+              teamControls={<section aria-label="Jarvis-Team">
+                <h2>Jarvis-Team</h2>
+                {multiAgentMode && !autoTeamActive ? <>
+                  <p>Zusammenfassung: {chatProviderNames[chatProvider]}{chatModel ? ` · ${chatModel}` : ""}</p>
+                  {renderManualTeam()}
+                  {teamReports.map(({ source, text }) => <details key={source}>
+                    <summary>{source === "claude" ? "Claude-Code" : "Codex"}-Bericht für den nächsten Auftrag</summary>
+                    <p>Der Bericht geht beim Senden an {chatDataProvider}.</p>
+                    <pre className="jarvis-agent-report">{text}</pre>
+                    <button type="button" disabled={chatLoading} onClick={() => setTeamReports(current => current.filter(report => report.source !== source))}>Bericht entfernen</button>
+                  </details>)}
+                </> : <button type="button" disabled={chatLoading} onClick={enableJarvisTeam}>Anbieter pro Rolle wählen</button>}
+              </section>}
+              onAgentReport={({ source, text }) => {
+                setTeamReports(current => [...current.filter(report => report.source !== source), { source, text: text.slice(0, 6000) }]);
+                enableJarvisTeam();
+              }}
               onRoundsChange={(rounds) => {
                 if (autoTeamActive) { setAutoTeam({ ...autoTeamActive, rounds }); return; }
                 setAgentRounds(rounds);
@@ -2064,6 +2109,8 @@ export default function App({ onLogout }: { onLogout: () => Promise<void> }) {
             <h1>Einstellungen</h1>
             {providerSettingsError && <p className="chat-error" role="alert">{providerSettingsError}</p>}
             {providerSettingsNotice && <p className="chat-success" role="status">{providerSettingsNotice}</p>}
+            <CliAgentSettings provider="claude" />
+            <CliAgentSettings provider="codex" />
             <section className="settings-card system-panel-settings">
               <h2>Systemleiste</h2>
               <label>

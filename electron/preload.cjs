@@ -1,5 +1,12 @@
 const { contextBridge, ipcRenderer } = require("electron");
 let activeChatRequestId = null;
+const cliAgent = (provider) => ({
+  snapshot: () => ipcRenderer.invoke(`${provider}:snapshot`),
+  checkAuth: () => ipcRenderer.invoke(`${provider}:check-auth`),
+  choose: (kind) => ipcRenderer.invoke(`${provider}:choose`, kind),
+  start: (prompt, write) => ipcRenderer.invoke(`${provider}:start`, prompt, write),
+  stop: () => ipcRenderer.invoke(`${provider}:stop`)
+});
 
 contextBridge.exposeInMainWorld("unfeal", {
   system: {
@@ -24,6 +31,11 @@ contextBridge.exposeInMainWorld("unfeal", {
     openTool: (tool) => ipcRenderer.invoke("jarvis:open-tool", tool),
     chooseCliHarness: () => ipcRenderer.invoke("jarvis:choose-cli-harness"),
     runCliHarness: (args) => ipcRenderer.invoke("jarvis:run-cli-harness", args)
+  },
+  codex: cliAgent("codex"),
+  claude: {
+    ...cliAgent("claude"),
+    setAuthMode: (mode) => ipcRenderer.invoke("claude:auth-mode", mode)
   },
   app: {
     openExternal: (url) => ipcRenderer.invoke("app:open-external", url)
